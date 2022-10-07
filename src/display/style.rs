@@ -542,6 +542,7 @@ pub(crate) fn header(
     hunk_num: usize,
     hunk_total: usize,
     file_format: &FileFormat,
+    context: Option<&str>,
     display_options: &DisplayOptions,
 ) -> String {
     let divider = if hunk_total == 1 {
@@ -557,7 +558,29 @@ pub(crate) fn header(
         hunk_num,
     );
 
-    let mut trailer = format!(" --- {}{}", divider, file_format);
+    // Show the function that contains the hunk instead of the
+    // language name when both sides agree on it. Truncate it to the
+    // display width so that the header fits the terminal, as far as
+    // the path itself allows.
+    let suffix = match context {
+        Some(context) => {
+            let tab_width = display_options.tab_width;
+            let prefix_width =
+                width_respecting_tabs(display_path, tab_width) + " --- ".len() + divider.len();
+            let context_width = display_options
+                .terminal_width
+                .saturating_sub(prefix_width + 1);
+            if width_respecting_tabs(context, tab_width) <= context_width {
+                context.to_string()
+            } else {
+                let end = byte_offset_for_width(context, context_width, tab_width);
+                context[..end].to_string()
+            }
+        }
+        None => file_format.to_string(),
+    };
+
+    let mut trailer = format!(" --- {}{}", divider, suffix);
     if display_options.use_color {
         trailer = trailer.dimmed().to_string();
     }
@@ -608,6 +631,44 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn header_context_fits_display_width() {
+        let display_options = DisplayOptions {
+            terminal_width: 40,
+            ..DisplayOptions::default()
+        };
+        let context = "def 这是一个非常长的中文函数名称(参数一, 参数二, 参数三):";
+        let header = header(
+            "old.py",
+            None,
+            1,
+            1,
+            &FileFormat::PlainText,
+            Some(context),
+            &display_options,
+        );
+        assert!(header.width() <= display_options.terminal_width);
+    }
+
+    #[test]
+    fn header_path_reserves_display_width() {
+        let display_options = DisplayOptions {
+            terminal_width: 60,
+            ..DisplayOptions::default()
+        };
+        let path = "一个汉字两列宽的路径名称";
+        let header = header(
+            path,
+            None,
+            1,
+            1,
+            &FileFormat::PlainText,
+            Some("fn foo_bar_baz_qux()"),
+            &display_options,
+        );
+        assert!(header.ends_with("fn foo_bar_baz_qux()"));
     }
 
     #[test]

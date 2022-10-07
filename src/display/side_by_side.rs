@@ -6,8 +6,7 @@ use line_numbers::{LineNumber, SingleLineSpan};
 use owo_colors::{OwoColorize, Style};
 
 use crate::constants::Side;
-use crate::display::context::all_matched_lines_filled;
-use crate::display::hunks::{matched_lines_indexes_for_hunk, Hunk};
+use crate::display::hunks::{filled_alignment, hunk_display_lines, Hunk};
 use crate::display::style::{
     self, apply_colors, apply_line_number_color, color_positions, novel_style, replace_tabs,
     split_and_apply, width_respecting_tabs, BackgroundColor,
@@ -86,6 +85,7 @@ fn display_single_column(
         1,
         1,
         file_format,
+        None,
         display_options,
     ));
     header_line.push('\n');
@@ -541,29 +541,19 @@ pub(crate) fn print(
     let mut prev_lhs_line_num = None;
     let mut prev_rhs_line_num = None;
 
-    let mut lhs_lines = split_on_newlines(lhs_src).collect::<Vec<_>>();
-    let mut rhs_lines = split_on_newlines(rhs_src).collect::<Vec<_>>();
-
-    if lhs_lines.last() == Some(&"") && lhs_lines.len() > 1 {
-        lhs_lines.pop();
-    }
-    if rhs_lines.last() == Some(&"") && rhs_lines.len() > 1 {
-        rhs_lines.pop();
-    }
-
-    let matched_lines = all_matched_lines_filled(lhs_mps, rhs_mps, &lhs_lines, &rhs_lines);
+    let (lhs_lines, rhs_lines, matched_lines) =
+        filled_alignment(lhs_mps, rhs_mps, lhs_src, rhs_src);
     let mut matched_lines_to_print = &matched_lines[..];
 
     let mut lhs_max_visible_line = 1.into();
     let mut rhs_max_visible_line = 1.into();
 
     if let Some(hunk) = hunks.last() {
-        let (start_i, end_i) = matched_lines_indexes_for_hunk(
+        let (aligned_lines, _) = hunk_display_lines(
             matched_lines_to_print,
             hunk,
             display_options.num_context_lines as usize,
         );
-        let aligned_lines = &matched_lines_to_print[start_i..end_i];
 
         for (lhs_line_num, rhs_line_num) in aligned_lines.iter().rev() {
             if let Some(lhs_line_num) = *lhs_line_num {
@@ -610,22 +600,17 @@ pub(crate) fn print(
                 i + 1,
                 hunks.len(),
                 file_format,
+                hunk.context.as_deref(),
                 display_options
             )
         );
 
-        let (start_i, end_i) = matched_lines_indexes_for_hunk(
+        let (aligned_lines, rest) = hunk_display_lines(
             matched_lines_to_print,
             hunk,
             display_options.num_context_lines as usize,
         );
-        let aligned_lines = &matched_lines_to_print[start_i..end_i];
-        // We iterate through hunks in order, so we know the next hunk
-        // must appear after start_i. This makes
-        // `matched_lines_indexes_for_hunk` faster on later
-        // iterations, and this function is hot on large textual
-        // diffs.
-        matched_lines_to_print = &matched_lines_to_print[start_i..];
+        matched_lines_to_print = rest;
 
         let no_lhs_changes = hunk.novel_lhs.is_empty();
         let no_rhs_changes = hunk.novel_rhs.is_empty();
@@ -901,6 +886,7 @@ mod tests {
             novel_lhs,
             novel_rhs,
             lines: vec![(Some(0.into()), Some(0.into()))],
+            context: None,
         }];
 
         // Simple smoke test.

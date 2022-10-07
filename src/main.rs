@@ -47,6 +47,7 @@ mod diff;
 mod display;
 mod exit_codes;
 mod files;
+mod function_context;
 mod gitattributes;
 mod hash;
 mod line_parser;
@@ -70,7 +71,10 @@ use crate::diff::changes::ChangeMap;
 use crate::diff::shortest_path::ExceededGraphLimit;
 use crate::diff::{shortest_path, unchanged};
 use crate::display::context::opposite_positions;
-use crate::display::hunks::{matched_pos_to_hunks, merge_adjacent};
+use crate::display::hunks::{
+    filled_alignment, first_displayed_lines, hunk_display_lines, matched_pos_to_hunks,
+    merge_adjacent, Hunk,
+};
 use crate::display::style::print_error;
 use crate::exit_codes::{EXIT_BAD_ARGUMENTS, EXIT_FOUND_CHANGES, EXIT_SUCCESS};
 use crate::files::{
@@ -118,7 +122,7 @@ use typed_arena::Arena;
 use crate::diff::sliders::fix_all_sliders;
 use crate::lines::MaxLine;
 use crate::options::{DiffOptions, DisplayMode, DisplayOptions, FileArgument, Mode};
-use crate::parse::syntax::init_all_info;
+use crate::parse::syntax::{init_all_info, MatchedPos};
 use crate::parse::tree_sitter_parser as tsp;
 use crate::shortest_path::mark_syntax;
 use crate::summary::{DiffResult, FileContent, FileFormat};
@@ -643,7 +647,7 @@ fn diff_file_content(
         };
     }
 
-    let (file_format, lhs_positions, rhs_positions) = match lang_config {
+    let (file_format, lhs_positions, rhs_positions, lhs_tree, rhs_tree) = match lang_config {
         None => {
             let file_format = FileFormat::PlainText;
             if diff_options.check_only {
@@ -651,7 +655,7 @@ fn diff_file_content(
             }
 
             let (lhs_positions, rhs_positions) = line_parser::change_positions(lhs_src, rhs_src);
-            (file_format, lhs_positions, rhs_positions)
+            (file_format, lhs_positions, rhs_positions, None, None)
         }
         Some((language, lang_config)) => {
             let arena = Arena::new();
@@ -726,6 +730,8 @@ fn diff_file_content(
                                     },
                                     lhs_positions,
                                     rhs_positions,
+                                    None,
+                                    None,
                                 )
                             } else {
                                 fix_all_sliders(language, &lhs, &mut change_map);
@@ -748,6 +754,8 @@ fn diff_file_content(
                                     FileFormat::SupportedLanguage(language),
                                     lhs_positions,
                                     rhs_positions,
+                                    Some(lhs_tree),
+                                    Some(rhs_tree),
                                 )
                             }
                         }
@@ -792,7 +800,7 @@ fn diff_file_content(
 
                             let (lhs_positions, rhs_positions) =
                                 line_parser::change_positions(lhs_src, rhs_src);
-                            (file_format, lhs_positions, rhs_positions)
+                            (file_format, lhs_positions, rhs_positions, None, None)
                         }
                     }
                 }
@@ -817,7 +825,7 @@ fn diff_file_content(
 
                     let (lhs_positions, rhs_positions) =
                         line_parser::change_positions(lhs_src, rhs_src);
-                    (file_format, lhs_positions, rhs_positions)
+                    (file_format, lhs_positions, rhs_positions, None, None)
                 }
             }
         }
@@ -827,7 +835,7 @@ fn diff_file_content(
     let opposite_to_rhs = opposite_positions(&rhs_positions);
 
     let hunks = matched_pos_to_hunks(&lhs_positions, &rhs_positions);
-    let hunks = merge_adjacent(
+    let mut hunks = merge_adjacent(
         &hunks,
         &opposite_to_lhs,
         &opposite_to_rhs,
@@ -835,6 +843,18 @@ fn diff_file_content(
         rhs_src.max_line(),
         display_options.num_context_lines as usize,
     );
+    if !matches!(display_options.display_mode, DisplayMode::Json) {
+        add_function_contexts(
+            &mut hunks,
+            &lhs_positions,
+            &rhs_positions,
+            lhs_src,
+            rhs_src,
+            lhs_tree.as_ref(),
+            rhs_tree.as_ref(),
+            display_options.num_context_lines as usize,
+        );
+    }
     let has_syntactic_changes = !hunks.is_empty();
 
     let has_byte_changes = if lhs_src == rhs_src {
@@ -854,6 +874,35 @@ fn diff_file_content(
         hunks,
         has_byte_changes,
         has_syntactic_changes,
+    }
+}
+
+/// Fill in the function context of each hunk while the parse trees
+/// that produced it are still in scope.
+fn add_function_contexts(
+    hunks: &mut [Hunk],
+    lhs_mps: &[MatchedPos],
+    rhs_mps: &[MatchedPos],
+    lhs_src: &str,
+    rhs_src: &str,
+    lhs_tree: Option<&tree_sitter::Tree>,
+    rhs_tree: Option<&tree_sitter::Tree>,
+    num_context_lines: usize,
+) {
+    if hunks.is_empty() {
+        return;
+    }
+
+    let (_, _, matched_lines) = filled_alignment(lhs_mps, rhs_mps, lhs_src, rhs_src);
+    let mut matched_lines_to_print = &matched_lines[..];
+    for hunk in hunks.iter_mut() {
+        let (aligned_lines, rest) =
+            hunk_display_lines(matched_lines_to_print, hunk, num_context_lines);
+        matched_lines_to_print = rest;
+
+        let (lhs_line, rhs_line) = first_displayed_lines(aligned_lines);
+        hunk.context =
+            function_context::for_hunk(lhs_src, rhs_src, lhs_tree, rhs_tree, lhs_line, rhs_line);
     }
 }
 
@@ -918,6 +967,7 @@ fn print_diff_result(display_options: &DisplayOptions, summary: &DiffResult) {
                             1,
                             1,
                             &summary.file_format,
+                            None,
                             display_options
                         )
                     );
@@ -945,6 +995,7 @@ fn print_diff_result(display_options: &DisplayOptions, summary: &DiffResult) {
                         1,
                         1,
                         &summary.file_format,
+                        None,
                         display_options
                     )
                 );
@@ -1000,6 +1051,7 @@ fn print_diff_result(display_options: &DisplayOptions, summary: &DiffResult) {
                         1,
                         1,
                         &FileFormat::Binary,
+                        None,
                         display_options
                     )
                 );
@@ -1048,6 +1100,7 @@ fn print_diff_result(display_options: &DisplayOptions, summary: &DiffResult) {
                     1,
                     1,
                     &FileFormat::Binary,
+                    None,
                     display_options
                 )
             );
