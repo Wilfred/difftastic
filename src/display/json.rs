@@ -116,7 +116,7 @@ impl<'f> From<&'f DiffResult> for File<'f> {
                     .map(|(lhs, rhs)| (lhs.map(|l| l.0), rhs.map(|l| l.0)))
                     .collect();
 
-                let mut matched_lines = &matched_lines[..];
+                let matched_lines = &matched_lines[..];
 
                 let mut chunks = Vec::with_capacity(hunks.len());
                 for hunk in &hunks {
@@ -124,7 +124,10 @@ impl<'f> From<&'f DiffResult> for File<'f> {
 
                     let (start_i, end_i) = matched_lines_indexes_for_hunk(matched_lines, hunk, 0);
                     let aligned_lines = &matched_lines[start_i..end_i];
-                    matched_lines = &matched_lines[start_i..];
+                    // Do not slice matched_lines here: hunks are not guaranteed
+                    // to be ordered by their position in matched_lines when
+                    // LHS-only and RHS-only novel sections interleave (issue
+                    // #770), so a later hunk may need lines before start_i.
 
                     for (lhs_line_num, rhs_line_num) in aligned_lines {
                         if !lhs_lines_with_novel.contains(&lhs_line_num.unwrap_or(LineNumber(0)))

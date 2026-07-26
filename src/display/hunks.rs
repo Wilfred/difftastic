@@ -900,4 +900,34 @@ mod tests {
         let rhs_2_count = result.iter().filter(|(_, r)| *r == Some(2.into())).count();
         assert_eq!(rhs_2_count, 1);
     }
+
+    /// Interleaved LHS/RHS novel sections (as in the
+    /// displaypanic_b_{1,2}.nix samples) must not yield hunks with no
+    /// novel content: such hunks previously made
+    /// matched_lines_indexes_for_hunk panic.
+    #[test]
+    fn test_no_empty_novel_hunks() {
+        let lhs_mps = vec![
+            unchanged(0, 0),
+            novel(10),
+            novel(11),
+            unchanged(15, 10),
+        ];
+        let rhs_mps = vec![
+            unchanged(0, 0),
+            novel(3),
+            novel(4),
+            unchanged(10, 15),
+        ];
+
+        let hunks = matched_pos_to_hunks(&lhs_mps, &rhs_mps);
+        assert!(!hunks.is_empty());
+        for hunk in &hunks {
+            assert!(
+                !hunk.novel_lhs.is_empty() || !hunk.novel_rhs.is_empty(),
+                "Hunk should have at least one novel line, but got: {:?}",
+                hunk
+            );
+        }
+    }
 }
