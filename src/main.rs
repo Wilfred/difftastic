@@ -1080,4 +1080,184 @@ mod tests {
         assert_eq!(res.lhs_positions, vec![]);
         assert_eq!(res.rhs_positions, vec![]);
     }
+
+    /// Diff `lhs_src` against `rhs_src` as contents at `path`
+    fn diff_snippets(
+        path: &str,
+        lhs_src: &str,
+        rhs_src: &str,
+        diff_options: &DiffOptions,
+    ) -> DiffResult {
+        let file_arg = FileArgument::from_path_argument(OsStr::new(path));
+        let res = diff_file_content(
+            path,
+            None,
+            &file_arg,
+            &file_arg,
+            lhs_src,
+            rhs_src,
+            &DisplayOptions::default(),
+            diff_options,
+            &[],
+        );
+
+        // Sanity check that this isn't a text fallback
+        assert!(
+            matches!(res.file_format, FileFormat::SupportedLanguage(_)),
+            "Expected a syntactic diff of {}, got: {}",
+            path,
+            res.file_format
+        );
+        res
+    }
+
+    /// The source text of every novel position.
+    fn novel_tokens(src: &str, positions: &[syntax::MatchedPos]) -> Vec<String> {
+        positions
+            .iter()
+            .filter(|mp| mp.kind.is_novel())
+            .map(|mp| {
+                let line = src.lines().nth(mp.pos.line.as_usize()).unwrap_or("");
+                let cols = mp.pos.start_col as usize..mp.pos.end_col as usize;
+                line.get(cols).unwrap_or("").to_owned()
+            })
+            .collect()
+    }
+
+    /// Return novel tokens from the diff of two snippets
+    fn novel_tokens_in_diff(
+        path: &str,
+        lhs_src: &str,
+        rhs_src: &str,
+    ) -> (Vec<String>, Vec<String>) {
+        let res = diff_snippets(path, lhs_src, rhs_src, &DiffOptions::default());
+        (
+            novel_tokens(lhs_src, &res.lhs_positions),
+            novel_tokens(rhs_src, &res.rhs_positions),
+        )
+    }
+
+    fn check_only() -> DiffOptions {
+        DiffOptions {
+            check_only: true,
+            ..DiffOptions::default()
+        }
+    }
+
+    fn assert_no_syntactic_changes(path: &str, lhs_src: &str, rhs_src: &str) {
+        for (before, after) in [(lhs_src, rhs_src), (rhs_src, lhs_src)] {
+            let (lhs_novel, rhs_novel) = novel_tokens_in_diff(path, before, after);
+            assert!(
+                lhs_novel.is_empty() && rhs_novel.is_empty(),
+                "Diffing {:?} against {:?} marked LHS {:?} and RHS {:?} as novel",
+                before,
+                after,
+                lhs_novel,
+                rhs_novel
+            );
+
+            assert!(
+                !diff_snippets(path, before, after, &check_only()).has_syntactic_changes,
+                "--check-only found syntactic changes diffing {:?} against {:?}",
+                before,
+                after
+            );
+        }
+    }
+
+    fn assert_syntactic_changes(path: &str, lhs_src: &str, rhs_src: &str) {
+        for (before, after) in [(lhs_src, rhs_src), (rhs_src, lhs_src)] {
+            assert!(
+                diff_snippets(path, before, after, &DiffOptions::default()).has_syntactic_changes,
+                "Diffing {:?} against {:?} found no syntactic changes",
+                before,
+                after
+            );
+
+            assert!(
+                diff_snippets(path, before, after, &check_only()).has_syntactic_changes,
+                "--check-only found no syntactic changes diffing {:?} against {:?}",
+                before,
+                after
+            );
+        }
+    }
+
+    /// Bash commands are terminated by `;` or newline. tree-sitter-bash emits a node
+    /// for `;` but not a newline. So we coerce `;` to a newline for the purpose of
+    /// diffing.
+    #[test]
+    fn test_bash_semicolon_to_newline() {
+        assert_no_syntactic_changes("test.sh", "echo a; echo b\n", "echo a\necho b\n");
+        // A `;` directly before a newline is redundant.
+        assert_no_syntactic_changes("test.sh", "echo a;\necho b\n", "echo a\necho b\n");
+    }
+
+    #[test]
+    fn test_bash_semicolon_to_newline_if_statement() {
+        assert_no_syntactic_changes(
+            "test.sh",
+            "if true; then echo \"hello\"; echo \"done\"; fi\n",
+            "if true; then\n  echo \"hello\"\n  echo \"done\"\nfi\n",
+        );
+    }
+
+    #[test]
+    fn test_bash_semicolon_to_newline_compound_command() {
+        assert_no_syntactic_changes(
+            "test.sh",
+            "f() { echo a; echo b; }\n",
+            "f() {\n  echo a\n  echo b\n}\n",
+        );
+    }
+
+    /// `&` backgrounds the preceding command so it's not treated as `;`
+    #[test]
+    fn test_bash_semicolon_to_ampersand_is_a_change() {
+        let (_, rhs_novel) =
+            novel_tokens_in_diff("test.sh", "echo a; echo b\n", "echo a & echo b\n");
+        assert_eq!(rhs_novel, vec!["&"]);
+    }
+
+    #[test]
+    fn test_bash_semicolon_removal_joining_commands_is_a_change() {
+        let (lhs_novel, rhs_novel) =
+            novel_tokens_in_diff("test.sh", "echo a; echo b\n", "echo a echo b\n");
+        assert!(
+            lhs_novel
+                .iter()
+                .chain(&rhs_novel)
+                .any(|token| !token.trim().is_empty()),
+            "Expected a visible change, but LHS {:?} and RHS {:?} were novel",
+            lhs_novel,
+            rhs_novel
+        );
+    }
+
+    #[test]
+    fn test_bash_newline_removal_joining_commands_is_a_change() {
+        assert_syntactic_changes("test.sh", "echo a\necho b\n", "echo a echo b\n");
+        // Splitting off the assignments means they no longer only
+        // apply to `cmd`.
+        assert_syntactic_changes("test.sh", "a=1 b=2 cmd\n", "a=1\nb=2 cmd\n");
+    }
+
+    #[test]
+    fn test_fish_semicolon_to_newline() {
+        assert_no_syntactic_changes(
+            "test.fish",
+            "if true; echo a; echo b; end\n",
+            "if true\n  echo a\n  echo b\nend\n",
+        );
+        // Blank lines are part of a single newline node.
+        assert_no_syntactic_changes("test.fish", "echo a; echo b\n", "echo a\n\n\necho b\n");
+        // `&` is the terminator here, so the newline after it does
+        // nothing.
+        assert_no_syntactic_changes("test.fish", "echo a & echo b\n", "echo a &\necho b\n");
+    }
+
+    #[test]
+    fn test_fish_newline_removal_joining_commands_is_a_change() {
+        assert_syntactic_changes("test.fish", "echo a\necho b\n", "echo a echo b\n");
+    }
 }

@@ -2,7 +2,7 @@
 
 use std::sync::{LazyLock, Mutex};
 
-use line_numbers::{LineNumber, LinePositions};
+use line_numbers::{LineNumber, LinePositions, SingleLineSpan};
 use streaming_iterator::StreamingIterator as _;
 use tree_sitter as ts;
 use typed_arena::Arena;
@@ -27,6 +27,37 @@ pub(crate) struct TreeSitterSubLanguage {
 
     /// What language parser to use (refers in turn to a TreeSitterConfig).
     parse_as: guess::Language,
+}
+
+/// In some languages, a newline can end a statement just like an
+/// explicit token does. For example, `a; b` and `a\nb` are the same
+/// shell program, but `a b` is a different one.
+///
+/// Difftastic usually ignores whitespace, so without this, replacing
+/// `;` with a newline looks like the `;` was deleted, and joining two
+/// statements by deleting a newline isn't a change at all.
+///
+/// Within a statement list, we replace every terminator token
+/// (whether explicit or a newline) with a single canonical terminator
+/// after each statement that is followed by another statement. If
+/// there's no terminator token, it must have been a newline that the
+/// grammar doesn't produce a node for. Terminators after the last
+/// statement in a list don't do anything, so we discard them.
+pub(crate) struct NewlineTerminators {
+    /// The explicit token that is equivalent to a newline, e.g. `;`.
+    token: &'static str,
+
+    /// The node kinds that the grammar uses for newline terminators,
+    /// e.g. `"\n"`. This is empty if the grammar doesn't produce
+    /// nodes for them.
+    newline_kinds: &'static [TreeSitterNodeName],
+
+    /// Node kinds whose children include statements separated by
+    /// terminators, e.g. a block or a loop.
+    statement_lists: &'static [TreeSitterNodeName],
+
+    /// Node kinds that are statements.
+    statements: &'static [TreeSitterNodeName],
 }
 
 /// Configuration for a tree-sitter parser.
@@ -78,6 +109,9 @@ pub(crate) struct TreeSitterConfig {
     /// language.
     highlight_query: ts::Query,
 
+    /// Where a newline can end a statement, if anywhere.
+    newline_terminators: Option<NewlineTerminators>,
+
     /// Sub-languages in use, if any.
     sub_languages: Vec<TreeSitterSubLanguage>,
 }
@@ -99,6 +133,84 @@ const OCAML_ATOM_NODES: [&str; 6] = [
     "type_variable",
     "attribute_id",
 ];
+
+/// tree-sitter-bash doesn't produce a node for a newline terminator,
+/// so we infer them.
+const BASH_NEWLINE_TERMINATORS: NewlineTerminators = NewlineTerminators {
+    token: ";",
+    newline_kinds: &[],
+    statement_lists: &[
+        "program",
+        "compound_statement",
+        "subshell",
+        "do_group",
+        "if_statement",
+        "elif_clause",
+        "else_clause",
+        "while_statement",
+        "for_statement",
+        "case_statement",
+        "case_item",
+        "command_substitution",
+        "process_substitution",
+    ],
+    // The `_statement` supertype.
+    statements: &[
+        "c_style_for_statement",
+        "case_statement",
+        "command",
+        "compound_statement",
+        "declaration_command",
+        "for_statement",
+        "function_definition",
+        "if_statement",
+        "list",
+        "negated_command",
+        "pipeline",
+        "redirected_statement",
+        "subshell",
+        "test_command",
+        "unset_command",
+        "variable_assignment",
+        "variable_assignments",
+        "while_statement",
+    ],
+};
+
+const FISH_NEWLINE_TERMINATORS: NewlineTerminators = NewlineTerminators {
+    token: ";",
+    newline_kinds: &["\n", "\r", "\r\n"],
+    statement_lists: &[
+        "program",
+        "begin_statement",
+        "if_statement",
+        "else_if_clause",
+        "else_clause",
+        "while_statement",
+        "for_statement",
+        "switch_statement",
+        "case_clause",
+        "function_definition",
+        "command_substitution",
+    ],
+    // The `_statement` rule.
+    statements: &[
+        "begin_statement",
+        "break",
+        "command",
+        "conditional_execution",
+        "continue",
+        "for_statement",
+        "function_definition",
+        "if_statement",
+        "negated_statement",
+        "pipe",
+        "redirect_statement",
+        "return",
+        "switch_statement",
+        "while_statement",
+    ],
+};
 
 pub(crate) fn from_language(language: guess::Language) -> &'static TreeSitterConfig {
     // Constructing a tree sitter query is relatively expensive: it
@@ -134,6 +246,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                     include_str!("../../vendored_parsers/highlights/ada.scm"),
                 )
                 .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -161,6 +274,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                     tree_sitter_sfapex::apex::HIGHLIGHTS_QUERY,
                 )
                 .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -175,6 +289,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ignore_trailing_tokens: vec![],
                 highlight_query: ts::Query::new(&language, tree_sitter_asm::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -191,6 +306,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ignore_trailing_tokens: vec![],
                 highlight_query: ts::Query::new(&language, tree_sitter_bash::HIGHLIGHT_QUERY)
                     .unwrap(),
+                newline_terminators: Some(BASH_NEWLINE_TERMINATORS),
                 sub_languages: vec![],
             }
         }
@@ -203,6 +319,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 delimiter_tokens: vec![("(", ")"), ("{", "}"), ("[", "]")],
                 ignore_trailing_tokens: vec![("enumerator_list", ","), ("initializer_list", ",")],
                 highlight_query: ts::Query::new(&language, tree_sitter_c::HIGHLIGHT_QUERY).unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -223,6 +340,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 delimiter_tokens: vec![("(", ")"), ("{", "}"), ("[", "]"), ("<", ">")],
                 ignore_trailing_tokens: vec![("enumerator_list", ","), ("initializer_list", ",")],
                 highlight_query: ts::Query::new(&language, &highlight_query).unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -242,6 +360,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                     tree_sitter_clojure_orchard::HIGHLIGHTS_QUERY,
                 )
                 .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -258,6 +377,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                     include_str!("../../vendored_parsers/highlights/cmake.scm"),
                 )
                 .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -271,6 +391,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 delimiter_tokens: vec![("(", ")")],
                 ignore_trailing_tokens: vec![],
                 highlight_query: ts::Query::new(&language, "").unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -299,6 +420,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                     include_str!("../../vendored_parsers/highlights/c-sharp.scm"),
                 )
                 .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -320,6 +442,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ignore_trailing_tokens: vec![],
                 highlight_query: ts::Query::new(&language, tree_sitter_css::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -336,6 +459,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                     tree_sitter_dart_orchard::HIGHLIGHTS_QUERY,
                 )
                 .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -354,6 +478,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                     include_str!("../../vendored_parsers/highlights/devicetree.scm"),
                 )
                 .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -382,6 +507,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                     tree_sitter_containerfile::HIGHLIGHTS_QUERY,
                 )
                 .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -404,6 +530,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ignore_trailing_tokens: vec![],
                 highlight_query: ts::Query::new(&language, tree_sitter_elixir::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -418,6 +545,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ignore_trailing_tokens: vec![],
                 highlight_query: ts::Query::new(&language, tree_sitter_elm::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -434,6 +562,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                     .collect(),
                 highlight_query: ts::Query::new(&language, tree_sitter_elisp::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -448,6 +577,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ignore_trailing_tokens: vec![],
                 highlight_query: ts::Query::new(&language, tree_sitter_erlang::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -464,6 +594,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 delimiter_tokens: vec![("(", ")"), ("{", "}"), ("[", "]")],
                 ignore_trailing_tokens: vec![],
                 highlight_query,
+                newline_terminators: Some(FISH_NEWLINE_TERMINATORS),
                 sub_languages: vec![],
             }
         }
@@ -477,6 +608,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ignore_trailing_tokens: vec![],
                 highlight_query: ts::Query::new(&language, tree_sitter_fortran::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -490,6 +622,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ignore_trailing_tokens: vec![],
                 highlight_query: ts::Query::new(&language, tree_sitter_gleam::HIGHLIGHT_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -512,6 +645,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ],
                 highlight_query: ts::Query::new(&language, tree_sitter_go::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -525,6 +659,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ignore_trailing_tokens: vec![],
                 highlight_query: ts::Query::new(&language, tree_sitter_haskell::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -548,6 +683,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                     include_str!("../../vendored_parsers/highlights/hcl.scm"),
                 )
                 .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -572,6 +708,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ignore_trailing_tokens: vec![],
                 highlight_query: ts::Query::new(&language, tree_sitter_html::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![
                     TreeSitterSubLanguage {
                         query: ts::Query::new(&language, "(style_element (raw_text) @contents)")
@@ -607,6 +744,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                     include_str!("../../vendored_parsers/highlights/janet_simple.scm"),
                 )
                 .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -644,6 +782,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                     tree_sitter_java_orchard::HIGHLIGHTS_QUERY,
                 )
                 .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -675,6 +814,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ],
                 highlight_query: ts::Query::new(&language, tree_sitter_javascript::HIGHLIGHT_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -689,6 +829,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ignore_trailing_tokens: vec![],
                 highlight_query: ts::Query::new(&language, tree_sitter_json::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -713,6 +854,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                     include_str!("../../vendored_parsers/highlights/julia.scm"),
                 )
                 .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -740,6 +882,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ],
                 highlight_query: ts::Query::new(&language, tree_sitter_kotlin_sg::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -755,6 +898,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                     include_str!("../../vendored_parsers/highlights/latex.scm"),
                 )
                 .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -774,6 +918,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ],
                 highlight_query: ts::Query::new(&language, tree_sitter_lua::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -788,6 +933,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ignore_trailing_tokens: vec![],
                 highlight_query: ts::Query::new(&language, tree_sitter_make::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![TreeSitterSubLanguage {
                     query: ts::Query::new(&language, "(shell_function (shell_command) @contents)")
                         .unwrap(),
@@ -809,6 +955,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                     include_str!("../../vendored_parsers/highlights/newick.scm"),
                 )
                 .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -827,6 +974,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ignore_trailing_tokens: vec![],
                 highlight_query: ts::Query::new(&language, tree_sitter_nix::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -847,6 +995,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ignore_trailing_tokens: vec![],
                 highlight_query: ts::Query::new(&language, tree_sitter_objc::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -860,6 +1009,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ignore_trailing_tokens: vec![],
                 highlight_query: ts::Query::new(&language, tree_sitter_ocaml::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -873,6 +1023,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ignore_trailing_tokens: vec![],
                 // TODO: why doesn't tree_sitter_ocaml::HIGHLIGHTS_QUERY work here?
                 highlight_query: ts::Query::new(&language, "").unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -890,6 +1041,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                     include_str!("../../vendored_parsers/highlights/pascal.scm"),
                 )
                 .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -914,6 +1066,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 highlight_query: ts::Query::new(&language, ts_parser_perl::HIGHLIGHTS_QUERY)
                     .unwrap(),
                 ignore_trailing_tokens: vec![],
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -928,6 +1081,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ignore_trailing_tokens: vec![],
                 highlight_query: ts::Query::new(&language, tree_sitter_php::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -944,6 +1098,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                     include_str!("../../vendored_parsers/highlights/proto.scm"),
                 )
                 .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -969,6 +1124,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                     tree_sitter_python_orchard::HIGHLIGHTS_QUERY,
                 )
                 .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -986,6 +1142,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 delimiter_tokens: vec![("{", "}"), ("(", ")"), ("[", "]"), ("<", ">")],
                 ignore_trailing_tokens: vec![],
                 highlight_query: ts::Query::new(&language, &highlight_query).unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -999,6 +1156,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ignore_trailing_tokens: vec![],
                 highlight_query: ts::Query::new(&language, tree_sitter_r::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -1014,6 +1172,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ignore_trailing_tokens: vec![],
                 highlight_query: ts::Query::new(&language, tree_sitter_racket::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -1035,6 +1194,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ignore_trailing_tokens: vec![],
                 highlight_query: ts::Query::new(&language, tree_sitter_ruby::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -1068,6 +1228,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                     tree_sitter_rust_orchard::HIGHLIGHTS_QUERY,
                 )
                 .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -1094,6 +1255,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ],
                 highlight_query: ts::Query::new(&language, tree_sitter_scala::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -1107,6 +1269,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ignore_trailing_tokens: vec![],
                 highlight_query: ts::Query::new(&language, tree_sitter_scheme::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -1122,6 +1285,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ignore_trailing_tokens: vec![],
                 highlight_query: ts::Query::new(&language, tree_sitter_solidity::HIGHLIGHT_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -1135,6 +1299,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ignore_trailing_tokens: vec![],
                 highlight_query: ts::Query::new(&language, tree_sitter_sequel::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -1153,6 +1318,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ],
                 highlight_query: ts::Query::new(&language, tree_sitter_swift::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -1173,6 +1339,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ],
                 highlight_query: ts::Query::new(&language, tree_sitter_toml_ng::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -1209,6 +1376,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                     ("type_arguments", ","),
                 ],
                 highlight_query: ts::Query::new(&language, &highlight_query).unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -1226,6 +1394,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 delimiter_tokens: vec![("<", ">")],
                 highlight_query: ts::Query::new(&language, tree_sitter_xml::XML_HIGHLIGHT_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -1247,6 +1416,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 delimiter_tokens: vec![("{", "}"), ("(", ")"), ("[", "]")],
                 highlight_query: ts::Query::new(&language, tree_sitter_yaml::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -1261,6 +1431,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ignore_trailing_tokens: vec![],
                 highlight_query: ts::Query::new(&language, tree_sitter_vhdl::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -1277,6 +1448,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ignore_trailing_tokens: vec![],
                 highlight_query: ts::Query::new(&language, tree_sitter_zig::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                newline_terminators: None,
                 sub_languages: vec![],
             }
         }
@@ -1721,22 +1893,36 @@ fn all_syntaxes_from_cursor<'a>(
 ) -> Vec<&'a Syntax<'a>> {
     let mut nodes: Vec<&Syntax> = vec![];
 
+    let terminators = match cursor.node().parent() {
+        Some(parent) => child_terminators(arena, src, nl_pos, config, &parent),
+        None => vec![],
+    };
+
+    let mut node_i = 0;
     loop {
-        nodes.extend(syntax_from_cursor(
-            arena,
-            src,
-            nl_pos,
-            cursor,
-            errors,
-            config,
-            highlights,
-            subtrees,
-            ignore_comments,
-        ));
+        let terminator = terminators.get(node_i).copied().unwrap_or_default();
+
+        if !matches!(terminator, Terminator::Replaced) {
+            nodes.extend(syntax_from_cursor(
+                arena,
+                src,
+                nl_pos,
+                cursor,
+                errors,
+                config,
+                highlights,
+                subtrees,
+                ignore_comments,
+            ));
+        }
+        if let Terminator::FollowedBy(terminator) = terminator {
+            nodes.push(terminator);
+        }
 
         if !cursor.goto_next_sibling() {
             break;
         }
+        node_i += 1;
     }
 
     nodes
@@ -1895,52 +2081,47 @@ fn list_from_cursor<'a>(
     let mut between_delim = vec![];
     let mut after_delim = vec![];
 
+    let terminators = child_terminators(arena, src, nl_pos, config, &list_root_node);
+
     let mut node_i = 0;
     cursor.goto_first_child();
     loop {
         let node = cursor.node();
-        if node_i < i {
-            before_delim.extend(syntax_from_cursor(
-                arena,
-                src,
-                nl_pos,
-                cursor,
-                errors,
-                config,
-                highlights,
-                subtrees,
-                ignore_comments,
-            ));
-        } else if node_i == i {
+        if node_i == i {
             inner_open_content = &src[node.start_byte()..node.end_byte()];
             inner_open_position = nl_pos.from_region(node.start_byte(), node.end_byte());
-        } else if node_i < j {
-            between_delim.extend(syntax_from_cursor(
-                arena,
-                src,
-                nl_pos,
-                cursor,
-                errors,
-                config,
-                highlights,
-                subtrees,
-                ignore_comments,
-            ));
         } else if node_i == j {
             inner_close_content = &src[node.start_byte()..node.end_byte()];
             inner_close_position = nl_pos.from_region(node.start_byte(), node.end_byte());
-        } else if node_i > j {
-            after_delim.extend(syntax_from_cursor(
-                arena,
-                src,
-                nl_pos,
-                cursor,
-                errors,
-                config,
-                highlights,
-                subtrees,
-                ignore_comments,
-            ));
+        } else {
+            let siblings = if node_i < i {
+                &mut before_delim
+            } else if node_i < j {
+                &mut between_delim
+            } else {
+                &mut after_delim
+            };
+
+            let terminator = terminators
+                .get(node_i as usize)
+                .copied()
+                .unwrap_or_default();
+            if !matches!(terminator, Terminator::Replaced) {
+                siblings.extend(syntax_from_cursor(
+                    arena,
+                    src,
+                    nl_pos,
+                    cursor,
+                    errors,
+                    config,
+                    highlights,
+                    subtrees,
+                    ignore_comments,
+                ));
+            }
+            if let Terminator::FollowedBy(terminator) = terminator {
+                siblings.push(terminator);
+            }
         }
 
         if !cursor.goto_next_sibling() {
@@ -2013,6 +2194,9 @@ fn atom_from_cursor<'a>(
     // preprocessor. This isn't useful for difftastic, because it's
     // not visible, but leads us to highlight unchanged lines that
     // happen to have preceding newline node.
+    //
+    // Languages where a newline can end a statement handle those
+    // newlines before we get here, see `NewlineTerminators`.
     if node.kind() == "\n" {
         return None;
     }
@@ -2072,6 +2256,117 @@ fn atom_from_cursor<'a>(
         content.to_owned(),
         highlight,
     ))
+}
+
+/// How newline terminators affect a child node, see
+/// `NewlineTerminators`.
+#[derive(Clone, Copy, Default)]
+enum Terminator<'a> {
+    #[default]
+    Unaffected,
+    /// A terminator token, such as `;` or a newline. It's replaced by
+    /// the canonical terminator after the preceding statement, if
+    /// there is one.
+    Replaced,
+    /// A statement that's followed by another statement, so it needs
+    /// this canonical terminator after it.
+    FollowedBy(&'a Syntax<'a>),
+}
+
+/// Classify the children of `parent`, see `NewlineTerminators`.
+///
+/// This looks at all the children at once, because finding the
+/// parent or siblings of a tree-sitter node takes time linear in the
+/// number of siblings.
+fn child_terminators<'a>(
+    arena: &'a Arena<Syntax<'a>>,
+    src: &str,
+    nl_pos: &LinePositions,
+    config: &TreeSitterConfig,
+    parent: &ts::Node<'_>,
+) -> Vec<Terminator<'a>> {
+    let Some(terminators) = &config.newline_terminators else {
+        return vec![];
+    };
+    if !terminators.statement_lists.contains(&parent.kind()) {
+        return vec![];
+    }
+
+    let is_statement = |node: &ts::Node<'_>| terminators.statements.contains(&node.kind());
+    let is_terminator = |node: &ts::Node<'_>| {
+        node.kind() == terminators.token || terminators.newline_kinds.contains(&node.kind())
+    };
+
+    let children: Vec<ts::Node<'_>> = parent.children(&mut parent.walk()).collect();
+    let mut result = vec![Terminator::Unaffected; children.len()];
+
+    for (i, child) in children.iter().enumerate() {
+        if is_terminator(child) {
+            result[i] = Terminator::Replaced;
+            continue;
+        }
+        if !is_statement(child) {
+            continue;
+        }
+
+        // Find the next child that isn't a terminator or a comment,
+        // and the first terminator before it.
+        let mut first_terminator = None;
+        let mut next = None;
+        for later in &children[i + 1..] {
+            if is_terminator(later) {
+                if first_terminator.is_none() {
+                    first_terminator = Some(*later);
+                }
+            } else if !later.is_extra() {
+                next = Some(*later);
+                break;
+            }
+        }
+
+        // If this is the last statement (e.g. before a keyword like
+        // `fi`), its terminator does nothing. If something other than
+        // a statement follows (e.g. `&`), that's the terminator.
+        if !next.is_some_and(|n| is_statement(&n)) {
+            continue;
+        }
+
+        let position = match first_terminator {
+            Some(token) if token.kind() == terminators.token => {
+                nl_pos.from_region(token.start_byte(), token.end_byte())
+            }
+            _ => newline_position(src, nl_pos, child.end_byte()),
+        };
+        result[i] = Terminator::FollowedBy(Syntax::new_atom(
+            arena,
+            position,
+            terminators.token.to_owned(),
+            AtomKind::Normal,
+        ));
+    }
+
+    result
+}
+
+/// The position of the newline that ends a statement finishing at
+/// `offset`.
+///
+/// This covers the newline character itself, just past the end of
+/// the line's content, so adding or removing a newline terminator
+/// still has a position to report. If something else comes first
+/// (e.g. a comment), return an empty position at `offset`.
+fn newline_position(src: &str, nl_pos: &LinePositions, offset: usize) -> Vec<SingleLineSpan> {
+    let rest = &src[offset..];
+    let newline_offset = offset + rest.len() - rest.trim_start_matches([' ', '\t', '\r']).len();
+    if !src[newline_offset..].starts_with('\n') {
+        return nl_pos.from_region(offset, offset);
+    }
+
+    let mut position = nl_pos.from_region(newline_offset, newline_offset);
+    for span in &mut position {
+        span.end_col += 1;
+    }
+    position
 }
 
 #[cfg(test)]

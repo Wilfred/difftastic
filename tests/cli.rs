@@ -179,6 +179,29 @@ fn makefile_text_as_atom() {
 }
 
 #[test]
+fn bash_semicolon_to_newline() {
+    let mut cmd = get_base_command();
+
+    cmd.arg("sample_files/cli_tests/bash_semicolon_newline_1.sh")
+        .arg("sample_files/cli_tests/bash_semicolon_newline_2.sh");
+
+    let predicate_fn = predicate::str::contains("No syntactic changes");
+    cmd.assert().stdout(predicate_fn);
+}
+
+#[test]
+fn bash_newline_removal_is_a_change() {
+    let mut cmd = get_base_command();
+
+    cmd.arg("--exit-code")
+        .arg("sample_files/cli_tests/bash_newline_join_1.sh")
+        .arg("sample_files/cli_tests/bash_newline_join_2.sh");
+
+    let predicate_fn = predicate::str::contains("No syntactic changes").not();
+    cmd.assert().failure().code(1).stdout(predicate_fn);
+}
+
+#[test]
 fn yaml_parse_errors() {
     let mut cmd = get_base_command();
 
