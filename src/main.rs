@@ -1260,4 +1260,143 @@ mod tests {
     fn test_fish_newline_removal_joining_commands_is_a_change() {
         assert_syntactic_changes("test.fish", "echo a\necho b\n", "echo a echo b\n");
     }
+
+    fn highlighted_by_section(src: &str, positions: &[syntax::MatchedPos]) -> Vec<(u32, String)> {
+        let lines: Vec<&str> = src.lines().collect();
+
+        let mut novel: Vec<line_numbers::SingleLineSpan> = positions
+            .iter()
+            .filter(|mp| mp.kind.is_novel())
+            .map(|mp| mp.pos)
+            .collect();
+        novel.sort_by_key(|pos| (pos.line, pos.start_col));
+
+        let mut runs: Vec<line_numbers::SingleLineSpan> = vec![];
+        for pos in novel {
+            if let Some(run) = runs.last_mut() {
+                let adjacent = run.line == pos.line
+                    && lines[pos.line.as_usize()]
+                        .get(run.end_col as usize..pos.start_col as usize)
+                        .is_some_and(|gap| gap.trim().is_empty());
+                if adjacent {
+                    run.end_col = run.end_col.max(pos.end_col);
+                    continue;
+                }
+            }
+            runs.push(pos);
+        }
+
+        runs.into_iter()
+            .map(|run| {
+                let section = lines[..=run.line.as_usize()]
+                    .iter()
+                    .rev()
+                    .find_map(|line| {
+                        line.strip_prefix("# ")?
+                            .split_once(". ")?
+                            .0
+                            .parse::<u32>()
+                            .ok()
+                    })
+                    .unwrap_or(0);
+
+                let line = lines[run.line.as_usize()];
+                let start = line.len().min(run.start_col as usize);
+                let end = line.len().min(run.end_col as usize);
+                let newline = if run.end_col as usize > line.len() {
+                    "\n"
+                } else {
+                    ""
+                };
+                (section, format!("{}{}", &line[start..end], newline))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_bash_terminators_sample() {
+        let lhs_src = include_str!("../sample_files/bash_terminators_1.sh");
+        let rhs_src = include_str!("../sample_files/bash_terminators_2.sh");
+        let res = diff_snippets(
+            "bash_terminators.sh",
+            lhs_src,
+            rhs_src,
+            &DiffOptions::default(),
+        );
+
+        // Only the "changed" sections, 24 onwards, should have
+        // anything highlighted.
+        let lhs_expected = [
+            // TODO: The `;` between `))` and `do` is optional.
+            (21, ";"),
+            // TODO: The last case item doesn't need `;;`.
+            (22, ";;"),
+            // TODO: Strings are atoms, so we don't see the statements
+            // in a `$(...)` inside double quotes.
+            (23, "\"quoted $(echo q1; echo q2)\""),
+            (24, "\n"),
+            (25, ";"),
+            (27, ";"),
+            (28, ";"),
+            (29, ";"),
+            (30, ";"),
+            (31, "&&"),
+            (32, "&&"),
+            (33, "|"),
+            (34, ";;"),
+            (34, ";;"),
+            (35, "{"),
+            (35, "}"),
+            (39, "\\;"),
+            (40, "; echo dropped"),
+            (41, "'quoted; echo inside'"),
+            (42, ";"),
+            (42, "then"),
+            (43, "done"),
+            (45, "&& echo found_needle"),
+        ];
+        let rhs_expected = [
+            (23, "\"quoted $(echo q1"),
+            (23, "echo q2)\""),
+            (26, "\n"),
+            (27, "&"),
+            (28, "&&"),
+            (29, "||"),
+            (30, "|"),
+            (31, "||"),
+            (32, "\n"),
+            (33, "|&"),
+            (34, ";&"),
+            (34, ";;&"),
+            (35, "("),
+            (35, ")"),
+            (36, ";"),
+            (37, "\n"),
+            (38, "\n"),
+            (39, ";"),
+            (40, "# ; echo dropped"),
+            (41, "'quoted'; echo inside"),
+            (42, "then"),
+            (42, ";"),
+            (43, "done"),
+            (44, "&"),
+            (45, "\n"),
+            (45, "echo found_needle"),
+        ];
+
+        let owned = |expected: &[(u32, &str)]| -> Vec<(u32, String)> {
+            expected
+                .iter()
+                .map(|&(section, text)| (section, text.to_owned()))
+                .collect()
+        };
+        assert_eq!(
+            highlighted_by_section(lhs_src, &res.lhs_positions),
+            owned(&lhs_expected)
+        );
+        assert_eq!(
+            highlighted_by_section(rhs_src, &res.rhs_positions),
+            owned(&rhs_expected)
+        );
+    }
 }
