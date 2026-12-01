@@ -1,3 +1,4 @@
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use assert_cmd::prelude::*;
@@ -343,4 +344,118 @@ fn git_unmerged_files() {
 
     let predicate_fn = predicate::str::contains("Unmerged path");
     cmd.assert().stdout(predicate_fn);
+}
+
+/// Bash where comments, a multiline string and statement terminators
+/// all end at, or span, a line ending.
+const OLD_SH: &str = concat!(
+    "# A comment\n",
+    "echo a; echo b # trailing comment\n",
+    "echo \"multi\n",
+    "line\"\n",
+);
+/// `OLD_SH` with a changed comment, and a newline instead of `;`. The
+/// multiline string is unchanged, unless its line ending differs.
+const NEW_SH: &str = concat!(
+    "# A comment\n",
+    "echo a\n",
+    "echo b # trailing comment changed\n",
+    "echo \"multi\n",
+    "line\"\n",
+);
+
+fn crlf(src: &str) -> String {
+    src.replace('\n', "\r\n")
+}
+
+/// Write `files` to the directory `name` in this test's scratch
+/// space, and return the directory.
+fn write_files(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file_name, content) in files {
+        std::fs::write(dir.join(file_name), content).unwrap();
+    }
+    dir
+}
+
+/// Run difftastic with `args` in `dir`, with the default --strip-cr,
+/// and return its stdout.
+fn stdout_in_dir(dir: &Path, args: &[&str]) -> String {
+    let mut cmd = get_base_command();
+    cmd.env_remove("DFT_STRIP_CR").current_dir(dir).args(args);
+    let output = cmd.assert().success().get_output().stdout.clone();
+    String::from_utf8(output).unwrap()
+}
+
+#[test]
+fn crlf_diff_same_as_lf() {
+    let lf = write_files("crlf_diff/lf", &[("old.sh", OLD_SH), ("new.sh", NEW_SH)]);
+    let mixed = write_files(
+        "crlf_diff/mixed",
+        &[("old.sh", OLD_SH), ("new.sh", &crlf(NEW_SH))],
+    );
+    let all_crlf = write_files(
+        "crlf_diff/crlf",
+        &[("old.sh", &crlf(OLD_SH)), ("new.sh", &crlf(NEW_SH))],
+    );
+
+    // Without colors, the output doesn't show which tokens changed.
+    let args = ["--color=always", "old.sh", "new.sh"];
+    let expected = stdout_in_dir(&lf, &args);
+    assert!(expected.contains("changed"));
+
+    assert_eq!(stdout_in_dir(&mixed, &args), expected);
+    assert_eq!(stdout_in_dir(&all_crlf, &args), expected);
+}
+
+#[test]
+fn crlf_only_change_is_no_change() {
+    let dir = write_files(
+        "crlf_only",
+        &[("lf.sh", OLD_SH), ("crlf.sh", &crlf(OLD_SH))],
+    );
+
+    let mut cmd = get_base_command();
+    cmd.env_remove("DFT_STRIP_CR")
+        .current_dir(dir)
+        .args(["--exit-code", "lf.sh", "crlf.sh"]);
+    cmd.assert()
+        .success()
+        .stdout(predicate::str::contains("No changes."));
+}
+
+#[test]
+fn crlf_conflicts_same_as_lf() {
+    let conflicts = concat!(
+        "echo a # comment\n",
+        "<<<<<<< ours\n",
+        "echo b # old\n",
+        "=======\n",
+        "echo b # new\n",
+        ">>>>>>> theirs\n",
+    );
+    let lf = write_files("crlf_conflicts/lf", &[("conflicts.sh", conflicts)]);
+    let all_crlf = write_files("crlf_conflicts/crlf", &[("conflicts.sh", &crlf(conflicts))]);
+
+    let args = ["--color=always", "conflicts.sh"];
+    let expected = stdout_in_dir(&lf, &args);
+    assert!(expected.contains("'ours' with 'theirs'"));
+
+    assert_eq!(stdout_in_dir(&all_crlf, &args), expected);
+}
+
+#[test]
+fn crlf_dumps_same_as_lf() {
+    let lf = write_files("crlf_dumps/lf", &[("old.sh", OLD_SH)]);
+    let all_crlf = write_files("crlf_dumps/crlf", &[("old.sh", &crlf(OLD_SH))]);
+
+    for flag in ["--dump-ts", "--dump-syntax", "--dump-syntax-dot"] {
+        let args = [flag, "old.sh"];
+        assert_eq!(
+            stdout_in_dir(&all_crlf, &args),
+            stdout_in_dir(&lf, &args),
+            "{flag}"
+        );
+    }
 }

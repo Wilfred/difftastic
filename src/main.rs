@@ -116,7 +116,7 @@ use strum::IntoEnumIterator;
 use typed_arena::Arena;
 
 use crate::diff::sliders::fix_all_sliders;
-use crate::lines::MaxLine;
+use crate::lines::{normalize_newlines, MaxLine};
 use crate::options::{DiffOptions, DisplayMode, DisplayOptions, FileArgument, Mode};
 use crate::parse::syntax::init_all_info;
 use crate::parse::tree_sitter_parser as tsp;
@@ -148,11 +148,13 @@ fn main() {
     match options::parse_args() {
         Mode::DumpTreeSitter {
             path,
+            strip_cr,
             language_overrides,
         } => {
             let path = Path::new(&path);
             let bytes = read_or_die(path);
             let src = String::from_utf8_lossy(&bytes).to_string();
+            let src = normalize_newlines(&src, strip_cr);
 
             let language = guess(path, &src, &language_overrides);
             match language {
@@ -169,11 +171,13 @@ fn main() {
         Mode::DumpSyntax {
             path,
             ignore_comments,
+            strip_cr,
             language_overrides,
         } => {
             let path = Path::new(&path);
             let bytes = read_or_die(path);
             let src = String::from_utf8_lossy(&bytes).to_string();
+            let src = normalize_newlines(&src, strip_cr);
 
             let language = guess(path, &src, &language_overrides);
             match language {
@@ -192,11 +196,13 @@ fn main() {
         Mode::DumpSyntaxDot {
             path,
             ignore_comments,
+            strip_cr,
             language_overrides,
         } => {
             let path = Path::new(&path);
             let bytes = read_or_die(path);
             let src = String::from_utf8_lossy(&bytes).to_string();
+            let src = normalize_newlines(&src, strip_cr);
 
             let language = guess(path, &src, &language_overrides);
             match language {
@@ -417,7 +423,7 @@ fn diff_file(
 ) -> DiffResult {
     let (lhs_bytes, rhs_bytes) = read_files_or_die(lhs_path, rhs_path, missing_as_empty);
 
-    let (mut lhs_src, mut rhs_src) = match (
+    let (lhs_src, rhs_src) = match (
         guess_content(&lhs_bytes, lhs_path, binary_overrides),
         guess_content(&rhs_bytes, rhs_path, binary_overrides),
         check_diff_attr(Path::new(display_path)),
@@ -445,28 +451,6 @@ fn diff_file(
         }
         (ProbableFileKind::Text(lhs_src), ProbableFileKind::Text(rhs_src), _) => (lhs_src, rhs_src),
     };
-
-    if diff_options.strip_cr {
-        lhs_src.retain(|c| c != '\r');
-        rhs_src.retain(|c| c != '\r');
-    }
-
-    // Ensure that lhs_src and rhs_src both have trailing
-    // newlines.
-    //
-    // This is important when textually diffing files that don't have
-    // a trailing newline, e.g. "foo\n\bar\n" versus "foo". We want to
-    // consider `foo` to be unchanged in this case.
-    //
-    // Theoretically a tree-sitter parser could change its AST due to
-    // the additional trailing newline, but it seems vanishingly
-    // unlikely.
-    if !lhs_src.is_empty() && !lhs_src.ends_with('\n') {
-        lhs_src.push('\n');
-    }
-    if !rhs_src.is_empty() && !rhs_src.ends_with('\n') {
-        rhs_src.push('\n');
-    }
 
     let mut extra_info = renamed;
     if let (Some(lhs_perms), Some(rhs_perms)) = (lhs_permissions, rhs_permissions) {
@@ -507,7 +491,7 @@ fn diff_conflicts_file(
     binary_overrides: &[glob::Pattern],
 ) -> DiffResult {
     let bytes = read_file_or_die(path);
-    let mut src = match guess_content(&bytes, path, binary_overrides) {
+    let src = match guess_content(&bytes, path, binary_overrides) {
         ProbableFileKind::Text(src) => src,
         ProbableFileKind::Binary => {
             print_error(
@@ -518,10 +502,9 @@ fn diff_conflicts_file(
         }
     };
 
-    if diff_options.strip_cr {
-        src.retain(|c| c != '\r');
-    }
-
+    // There's no need to strip carriage returns first: conflict markers
+    // are matched by prefix, their names are trimmed, and
+    // `diff_file_content` normalizes the newlines in both sides.
     let conflict_files = match apply_conflict_markers(&src) {
         Ok(cf) => cf,
         Err(msg) => {
@@ -613,6 +596,12 @@ fn diff_file_content(
     diff_options: &DiffOptions,
     overrides: &[(LanguageOverride, Vec<glob::Pattern>)],
 ) -> DiffResult {
+    // Normalize here rather than when reading files, so every caller
+    // diffs the same text.
+    let lhs_src = normalize_newlines(lhs_src, diff_options.strip_cr);
+    let rhs_src = normalize_newlines(rhs_src, diff_options.strip_cr);
+    let (lhs_src, rhs_src) = (&*lhs_src, &*rhs_src);
+
     let guess_src = match rhs_path {
         FileArgument::DevNull => &lhs_src,
         _ => &rhs_src,
@@ -1398,5 +1387,40 @@ mod tests {
             highlighted_by_section(rhs_src, &res.rhs_positions),
             owned(&rhs_expected)
         );
+    }
+
+    #[test]
+    fn test_bash_terminators_sample_crlf() {
+        // Test CRLF line endings on every platform, not just where git
+        // checks out the samples with them.
+        let lhs_src = include_str!("../sample_files/bash_terminators_1.sh");
+        let rhs_src = include_str!("../sample_files/bash_terminators_2.sh");
+        let crlf = |src: &str| src.replace('\n', "\r\n");
+
+        let path = "bash_terminators.sh";
+        let res = diff_snippets(path, lhs_src, rhs_src, &DiffOptions::default());
+        let crlf_res = diff_snippets(
+            path,
+            &crlf(lhs_src),
+            &crlf(rhs_src),
+            &DiffOptions::default(),
+        );
+
+        assert_eq!(res.lhs_positions, crlf_res.lhs_positions);
+        assert_eq!(res.rhs_positions, crlf_res.rhs_positions);
+    }
+
+    #[test]
+    fn test_strip_cr() {
+        // The content of a multiline string includes its newline.
+        let lf = "echo \"a\nb\"\n";
+        let crlf = "echo \"a\r\nb\"\r\n";
+        assert_no_syntactic_changes("test.sh", lf, crlf);
+
+        let keep_cr = DiffOptions {
+            strip_cr: false,
+            ..DiffOptions::default()
+        };
+        assert!(diff_snippets("test.sh", lf, crlf, &keep_cr).has_syntactic_changes);
     }
 }
