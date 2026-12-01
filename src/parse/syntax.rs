@@ -928,7 +928,7 @@ impl MatchedPos {
                 // too, so count what it will actually create. If the
                 // opposite node has no visible position at all
                 // (e.g. an implied terminator, see
-                // `has_newline_terminators`), we create nothing.
+                // `NewlineTerminators`), we create nothing.
                 let opposite_pos_len = filter_empty_ends(&opposite_pos).len();
                 let kind = MatchKind::UnchangedToken {
                     highlight,
