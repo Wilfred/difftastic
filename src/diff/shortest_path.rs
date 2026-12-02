@@ -87,12 +87,7 @@ fn shortest_vertex_path<'s, 'v>(
                     continue;
                 }
 
-                let neighbours = *current
-                    .neighbours
-                    .get_or_init(|| compute_neighbours(current, vertex_arena, &mut seen));
-
-                for neighbour in neighbours {
-                    let (edge, next) = neighbour;
+                compute_neighbours(current, vertex_arena, &mut seen, |edge, next| {
                     let distance_to_next = distance + edge.cost();
 
                     let found_shorter_route = match next.predecessor.get() {
@@ -104,7 +99,7 @@ fn shortest_vertex_path<'s, 'v>(
                         next.predecessor.replace(Some((distance_to_next, current)));
                         heap.push(Reverse(distance_to_next), next);
                     }
-                }
+                });
 
                 if seen.len() > graph_limit {
                     info!(
@@ -139,6 +134,7 @@ fn shortest_vertex_path<'s, 'v>(
 
 fn shortest_path_with_edges<'s, 'v>(
     route: &[&'v Vertex<'s, 'v>],
+    vertex_arena: &'v Bump,
 ) -> Vec<(Edge, &'v Vertex<'s, 'v>)> {
     let mut prev = route.first().expect("Expected non-empty route");
 
@@ -146,7 +142,7 @@ fn shortest_path_with_edges<'s, 'v>(
     let mut res = vec![];
 
     for vertex in route.iter().skip(1) {
-        let edge = edge_between(prev, vertex);
+        let edge = edge_between(prev, vertex, vertex_arena);
         res.push((edge, *prev));
         cost += edge.cost();
 
@@ -169,30 +165,35 @@ fn shortest_path<'s, 'v>(
 ) -> Result<Vec<(Edge, &'v Vertex<'s, 'v>)>, ExceededGraphLimit> {
     let start: &'v Vertex<'s, 'v> = vertex_arena.alloc(start);
     let vertex_path = shortest_vertex_path(start, vertex_arena, size_hint, graph_limit)?;
-    Ok(shortest_path_with_edges(&vertex_path))
+    Ok(shortest_path_with_edges(&vertex_path, vertex_arena))
 }
 
-fn edge_between<'s, 'v>(before: &Vertex<'s, 'v>, after: &Vertex<'s, 'v>) -> Edge {
+fn edge_between<'s, 'v>(
+    before: &Vertex<'s, 'v>,
+    after: &Vertex<'s, 'v>,
+    vertex_arena: &'v Bump,
+) -> Edge {
     assert_ne!(before, after);
 
-    let mut shortest_edge: Option<Edge> = None;
-    if let Some(neighbours) = before.neighbours.get() {
-        for neighbour in *neighbours {
-            let (edge, next) = *neighbour;
-            // If there are multiple edges that can take us to `next`,
-            // prefer the shortest.
-            if *next == *after {
-                let is_shorter = match shortest_edge {
-                    Some(prev_edge) => edge.cost() < prev_edge.cost(),
-                    None => true,
-                };
+    // Neighbours aren't stored on vertices, so recompute them. Vertex
+    // equality compares by value, so a fresh `seen` map is sufficient.
+    let mut seen = DftHashMap::default();
 
-                if is_shorter {
-                    shortest_edge = Some(edge);
-                }
+    let mut shortest_edge: Option<Edge> = None;
+    compute_neighbours(before, vertex_arena, &mut seen, |edge, next| {
+        // If there are multiple edges that can take us to `next`,
+        // prefer the shortest.
+        if *next == *after {
+            let is_shorter = match shortest_edge {
+                Some(prev_edge) => edge.cost() < prev_edge.cost(),
+                None => true,
+            };
+
+            if is_shorter {
+                shortest_edge = Some(edge);
             }
         }
-    }
+    });
 
     if let Some(edge) = shortest_edge {
         return edge;
