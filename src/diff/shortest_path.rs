@@ -48,7 +48,7 @@ use bumpalo::Bump;
 use radix_heap::RadixHeapMap;
 
 use crate::diff::changes::ChangeMap;
-use crate::diff::graph::{compute_neighbours, populate_change_map, Edge, Vertex};
+use crate::diff::graph::{for_each_neighbour, populate_change_map, Edge, Vertex};
 use crate::hash::DftHashMap;
 use crate::parse::syntax::Syntax;
 
@@ -56,12 +56,16 @@ use crate::parse::syntax::Syntax;
 pub(crate) struct ExceededGraphLimit {}
 
 /// Return the shortest route from `start` to the end vertex.
-fn shortest_vertex_path<'s, 'v>(
-    start: &'v Vertex<'s, 'v>,
+///
+/// The vec returned does not return the very last vertex. This is
+/// necessary because a route of N vertices only has N-1 edges.
+fn shortest_path<'s, 'v>(
+    start: Vertex<'s, 'v>,
     vertex_arena: &'v Bump,
     size_hint: usize,
     graph_limit: usize,
-) -> Result<Vec<&'v Vertex<'s, 'v>>, ExceededGraphLimit> {
+) -> Result<Vec<(Edge, &'v Vertex<'s, 'v>)>, ExceededGraphLimit> {
+    let start: &'v Vertex<'s, 'v> = vertex_arena.alloc(start);
     // We want to visit nodes with the shortest distance first, but
     // RadixHeapMap is a max-heap. Ensure nodes are wrapped with
     // Reverse to flip comparisons.
@@ -82,29 +86,25 @@ fn shortest_vertex_path<'s, 'v>(
                 if current
                     .predecessor
                     .get()
-                    .is_some_and(|(best, _)| best < distance)
+                    .is_some_and(|(best, _, _)| best < distance)
                 {
                     continue;
                 }
 
-                let neighbours = *current
-                    .neighbours
-                    .get_or_init(|| compute_neighbours(current, vertex_arena, &mut seen));
-
-                for neighbour in neighbours {
-                    let (edge, next) = neighbour;
+                for_each_neighbour(current, vertex_arena, &mut seen, |edge, next| {
                     let distance_to_next = distance + edge.cost();
 
                     let found_shorter_route = match next.predecessor.get() {
-                        Some((prev_shortest, _)) => distance_to_next < prev_shortest,
+                        Some((prev_shortest, _, _)) => distance_to_next < prev_shortest,
                         None => true,
                     };
 
                     if found_shorter_route {
-                        next.predecessor.replace(Some((distance_to_next, current)));
+                        next.predecessor
+                            .replace(Some((distance_to_next, edge, current)));
                         heap.push(Reverse(distance_to_next), next);
                     }
-                }
+                });
 
                 if seen.len() > graph_limit {
                     info!(
@@ -126,82 +126,20 @@ fn shortest_vertex_path<'s, 'v>(
         heap.len(),
     );
 
-    let mut current = Some((0, end));
-    let mut vertex_route: Vec<&'v Vertex<'s, 'v>> = vec![];
-    while let Some((_, node)) = current {
-        vertex_route.push(node);
-        current = node.predecessor.get();
+    let mut route = vec![];
+    let mut current = end;
+    while let Some((_, edge, prev)) = current.predecessor.get() {
+        route.push((edge, prev));
+        current = prev;
     }
+    route.reverse();
 
-    vertex_route.reverse();
-    Ok(vertex_route)
-}
-
-fn shortest_path_with_edges<'s, 'v>(
-    route: &[&'v Vertex<'s, 'v>],
-) -> Vec<(Edge, &'v Vertex<'s, 'v>)> {
-    let mut prev = route.first().expect("Expected non-empty route");
-
-    let mut cost = 0;
-    let mut res = vec![];
-
-    for vertex in route.iter().skip(1) {
-        let edge = edge_between(prev, vertex);
-        res.push((edge, *prev));
-        cost += edge.cost();
-
-        prev = vertex;
-    }
-    debug!("Found a path of {} with cost {}.", route.len(), cost);
-
-    res
-}
-
-/// Return the shortest route from the `start` to the end vertex.
-///
-/// The vec returned does not return the very last vertex. This is
-/// necessary because a route of N vertices only has N-1 edges.
-fn shortest_path<'s, 'v>(
-    start: Vertex<'s, 'v>,
-    vertex_arena: &'v Bump,
-    size_hint: usize,
-    graph_limit: usize,
-) -> Result<Vec<(Edge, &'v Vertex<'s, 'v>)>, ExceededGraphLimit> {
-    let start: &'v Vertex<'s, 'v> = vertex_arena.alloc(start);
-    let vertex_path = shortest_vertex_path(start, vertex_arena, size_hint, graph_limit)?;
-    Ok(shortest_path_with_edges(&vertex_path))
-}
-
-fn edge_between<'s, 'v>(before: &Vertex<'s, 'v>, after: &Vertex<'s, 'v>) -> Edge {
-    assert_ne!(before, after);
-
-    let mut shortest_edge: Option<Edge> = None;
-    if let Some(neighbours) = before.neighbours.get() {
-        for neighbour in *neighbours {
-            let (edge, next) = *neighbour;
-            // If there are multiple edges that can take us to `next`,
-            // prefer the shortest.
-            if *next == *after {
-                let is_shorter = match shortest_edge {
-                    Some(prev_edge) => edge.cost() < prev_edge.cost(),
-                    None => true,
-                };
-
-                if is_shorter {
-                    shortest_edge = Some(edge);
-                }
-            }
-        }
-    }
-
-    if let Some(edge) = shortest_edge {
-        return edge;
-    }
-
-    panic!(
-        "Expected a route between the two vertices {:#?} and {:#?}",
-        before, after
+    debug!(
+        "Found a path of {} with cost {}.",
+        route.len() + 1,
+        route.iter().map(|(edge, _)| edge.cost()).sum::<u32>()
     );
+    Ok(route)
 }
 
 /// What is the total number of AST nodes?

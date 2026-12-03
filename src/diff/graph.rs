@@ -1,6 +1,6 @@
 //! A graph representation for computing tree diffs.
 
-use std::cell::{Cell, OnceCell};
+use std::cell::Cell;
 use std::cmp::min;
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -49,16 +49,13 @@ use crate::parse::syntax::{AtomKind, Syntax, SyntaxId};
 /// to syntax nodes (the 's lifetime).
 #[derive(Debug, Clone)]
 pub(crate) struct Vertex<'s, 'v> {
-    /// The neighbours of this vertex. This is computed lazily, on
-    /// first access.
-    pub(crate) neighbours: OnceCell<&'v [(Edge, &'v Vertex<'s, 'v>)]>,
     /// The predecessor of this vertex in the shortest route found so
-    /// far.
+    /// far, along with the distance and the edge we took to get here.
     ///
     /// This can change as Dijkstra runs: the first time we see the
     /// node in the to-visit set, we may not have reached it by the
     /// shortest route.
-    pub(crate) predecessor: Cell<Option<(u32, &'v Vertex<'s, 'v>)>>,
+    pub(crate) predecessor: Cell<Option<(u32, Edge, &'v Vertex<'s, 'v>)>>,
     // TODO: experiment with storing SyntaxId only, and have a HashMap
     // from SyntaxId to &Syntax.
     pub(crate) lhs_syntax: Option<&'s Syntax<'s>>,
@@ -276,7 +273,6 @@ impl<'s, 'v> Vertex<'s, 'v> {
     ) -> Self {
         let parents = Stack::new();
         Vertex {
-            neighbours: OnceCell::new(),
             predecessor: Cell::new(None),
             lhs_syntax,
             rhs_syntax,
@@ -293,7 +289,8 @@ impl<'s, 'v> Vertex<'s, 'v> {
 /// at least a NovelFoo edge. Depending on the syntax nodes of the
 /// current [`Vertex`], other edges may also be available.
 ///
-/// See [`compute_neighbours`] for all the edges available for a given `Vertex`.
+/// See [`for_each_neighbour`] for all the edges available for a given
+/// `Vertex`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Edge {
     UnchangedNode {
@@ -513,18 +510,16 @@ fn pop_all_parents<'s, 'v>(
     (lhs_node, rhs_node, lhs_parent_id, rhs_parent_id, parents)
 }
 
-/// Compute the neighbours of `v`.
+/// Call `f` with each neighbour of `v`.
 ///
 /// This function is extremely hot and directly affects difftastic
 /// performance.
-pub(crate) fn compute_neighbours<'s, 'v>(
+pub(crate) fn for_each_neighbour<'s, 'v>(
     v: &Vertex<'s, 'v>,
     alloc: &'v Bump,
     seen: &mut DftHashMap<&Vertex<'s, 'v>, SmallVec<[&'v Vertex<'s, 'v>; 2]>>,
-) -> &'v [(Edge, &'v Vertex<'s, 'v>)] {
-    // There are only seven pushes in this function, so that's sufficient.
-    let mut neighbours: SmallVec<[(Edge, &Vertex); 7]> = SmallVec::new();
-
+    mut f: impl FnMut(Edge, &'v Vertex<'s, 'v>),
+) {
     if let (Some(lhs_syntax), Some(rhs_syntax)) = (&v.lhs_syntax, &v.rhs_syntax) {
         if lhs_syntax == rhs_syntax {
             let depth_difference = (lhs_syntax.num_ancestors() as i32
@@ -543,14 +538,13 @@ pub(crate) fn compute_neighbours<'s, 'v>(
                 alloc,
             );
 
-            neighbours.push((
+            f(
                 UnchangedNode {
                     depth_difference,
                     probably_punctuation,
                 },
                 allocate_if_new(
                     Vertex {
-                        neighbours: OnceCell::new(),
                         predecessor: Cell::new(None),
                         lhs_syntax,
                         rhs_syntax,
@@ -561,7 +555,7 @@ pub(crate) fn compute_neighbours<'s, 'v>(
                     alloc,
                     seen,
                 ),
-            ));
+            );
         }
 
         if let (
@@ -602,11 +596,10 @@ pub(crate) fn compute_neighbours<'s, 'v>(
                         alloc,
                     );
 
-                neighbours.push((
+                f(
                     EnterUnchangedDelimiter { depth_difference },
                     allocate_if_new(
                         Vertex {
-                            neighbours: OnceCell::new(),
                             predecessor: Cell::new(None),
                             lhs_syntax,
                             rhs_syntax,
@@ -617,7 +610,7 @@ pub(crate) fn compute_neighbours<'s, 'v>(
                         alloc,
                         seen,
                     ),
-                ));
+                );
             }
         }
 
@@ -654,11 +647,10 @@ pub(crate) fn compute_neighbours<'s, 'v>(
                         &v.parents,
                         alloc,
                     );
-                neighbours.push((
+                f(
                     edge,
                     allocate_if_new(
                         Vertex {
-                            neighbours: OnceCell::new(),
                             predecessor: Cell::new(None),
                             lhs_syntax,
                             rhs_syntax,
@@ -669,7 +661,7 @@ pub(crate) fn compute_neighbours<'s, 'v>(
                         alloc,
                         seen,
                     ),
-                ));
+                );
             }
         }
     }
@@ -688,11 +680,10 @@ pub(crate) fn compute_neighbours<'s, 'v>(
                         alloc,
                     );
 
-                neighbours.push((
+                f(
                     NovelAtomLHS {},
                     allocate_if_new(
                         Vertex {
-                            neighbours: OnceCell::new(),
                             predecessor: Cell::new(None),
                             lhs_syntax,
                             rhs_syntax,
@@ -703,7 +694,7 @@ pub(crate) fn compute_neighbours<'s, 'v>(
                         alloc,
                         seen,
                     ),
-                ));
+                );
             }
             // Step into this partially/fully novel list.
             Syntax::List { children, .. } => {
@@ -721,11 +712,10 @@ pub(crate) fn compute_neighbours<'s, 'v>(
                         alloc,
                     );
 
-                neighbours.push((
+                f(
                     EnterNovelDelimiterLHS {},
                     allocate_if_new(
                         Vertex {
-                            neighbours: OnceCell::new(),
                             predecessor: Cell::new(None),
                             lhs_syntax,
                             rhs_syntax,
@@ -736,7 +726,7 @@ pub(crate) fn compute_neighbours<'s, 'v>(
                         alloc,
                         seen,
                     ),
-                ));
+                );
             }
         }
     }
@@ -755,11 +745,10 @@ pub(crate) fn compute_neighbours<'s, 'v>(
                         alloc,
                     );
 
-                neighbours.push((
+                f(
                     NovelAtomRHS {},
                     allocate_if_new(
                         Vertex {
-                            neighbours: OnceCell::new(),
                             predecessor: Cell::new(None),
                             lhs_syntax,
                             rhs_syntax,
@@ -770,7 +759,7 @@ pub(crate) fn compute_neighbours<'s, 'v>(
                         alloc,
                         seen,
                     ),
-                ));
+                );
             }
             // Step into this partially/fully novel list.
             Syntax::List { children, .. } => {
@@ -787,11 +776,10 @@ pub(crate) fn compute_neighbours<'s, 'v>(
                         alloc,
                     );
 
-                neighbours.push((
+                f(
                     EnterNovelDelimiterRHS {},
                     allocate_if_new(
                         Vertex {
-                            neighbours: OnceCell::new(),
                             predecessor: Cell::new(None),
                             lhs_syntax,
                             rhs_syntax,
@@ -802,16 +790,10 @@ pub(crate) fn compute_neighbours<'s, 'v>(
                         alloc,
                         seen,
                     ),
-                ));
+                );
             }
         }
     }
-    assert!(
-        !neighbours.is_empty(),
-        "Must always find some next steps if node is not the end"
-    );
-
-    alloc.alloc_slice_copy(neighbours.as_slice())
 }
 
 pub(crate) fn populate_change_map<'s, 'v>(
