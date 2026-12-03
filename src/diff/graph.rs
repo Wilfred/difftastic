@@ -7,8 +7,8 @@ use std::hash::{Hash, Hasher};
 
 use bumpalo::Bump;
 use hashbrown::hash_map::RawEntryMut;
+use rapidfuzz::distance::levenshtein;
 use smallvec::{smallvec, SmallVec};
-use strsim::normalized_levenshtein;
 
 use self::Edge::*;
 use crate::diff::changes::{insert_deep_unchanged, ChangeKind, ChangeMap};
@@ -631,7 +631,9 @@ pub(crate) fn for_each_neighbour<'s, 'v>(
             // their content is reasonably similar.
             if lhs_kind == rhs_kind && lhs_content != rhs_content {
                 let levenshtein_pct =
-                    (normalized_levenshtein(lhs_content, rhs_content) * 100.0).round() as u8;
+                    (levenshtein::normalized_similarity(lhs_content.chars(), rhs_content.chars())
+                        * 100.0)
+                        .round() as u8;
                 let edge = if lhs_kind == &AtomKind::Comment {
                     ReplacedComment { levenshtein_pct }
                 } else {

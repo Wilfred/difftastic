@@ -221,6 +221,7 @@ dependencies = [
  "pretty_assertions",
  "pretty_env_logger",
  "radix-heap",
+ "rapidfuzz",
  "rayon",
  "regex",
  "rustc-hash",
@@ -228,7 +229,6 @@ dependencies = [
  "serde_json",
  "smallvec",
  "streaming-iterator",
- "strsim",
  "strum",
  "terminal_size",
  "tikv-jemallocator",
@@ -661,6 +661,12 @@ name = "radix-heap"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "59ffec9df464013295b499298811e6a3de31bf8128092135826517db12dee601"
+
+[[package]]
+name = "rapidfuzz"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "270e04e5ea61d40841942bb15e451c29ee1618637bcf97fc7ede5dd4a9b1601b"
 
 [[package]]
 name = "rayon"
