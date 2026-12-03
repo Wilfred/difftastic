@@ -83,7 +83,8 @@ impl Default for DiffOptions {
             parse_error_limit: DEFAULT_PARSE_ERROR_LIMIT,
             check_only: false,
             ignore_comments: false,
-            strip_cr: false,
+            // The same as the CLI default for --strip-cr.
+            strip_cr: true,
         }
     }
 }
@@ -559,16 +560,19 @@ pub(crate) enum Mode {
     },
     DumpTreeSitter {
         path: String,
+        strip_cr: bool,
         language_overrides: Vec<(LanguageOverride, Vec<glob::Pattern>)>,
     },
     DumpSyntax {
         path: String,
         ignore_comments: bool,
+        strip_cr: bool,
         language_overrides: Vec<(LanguageOverride, Vec<glob::Pattern>)>,
     },
     DumpSyntaxDot {
         path: String,
         ignore_comments: bool,
+        strip_cr: bool,
         language_overrides: Vec<(LanguageOverride, Vec<glob::Pattern>)>,
     },
 }
@@ -743,6 +747,8 @@ pub(crate) fn parse_args() -> Mode {
 
     let ignore_comments = matches.get_flag("ignore-comments");
 
+    let strip_cr = matches.get_one::<String>("strip-cr").map(|s| s.as_str()) == Some("on");
+
     let mut raw_binary_overrides: Vec<String> = vec![];
     if let Some(binary_overrides) = matches.get_many("override-binary") {
         raw_binary_overrides = binary_overrides.cloned().collect();
@@ -778,6 +784,7 @@ pub(crate) fn parse_args() -> Mode {
         return Mode::DumpSyntax {
             path: path.to_owned(),
             ignore_comments,
+            strip_cr,
             language_overrides,
         };
     }
@@ -786,6 +793,7 @@ pub(crate) fn parse_args() -> Mode {
         return Mode::DumpSyntaxDot {
             path: path.to_owned(),
             ignore_comments,
+            strip_cr,
             language_overrides,
         };
     }
@@ -793,6 +801,7 @@ pub(crate) fn parse_args() -> Mode {
     if let Some(path) = matches.get_one::<String>("dump-ts") {
         return Mode::DumpTreeSitter {
             path: path.to_owned(),
+            strip_cr,
             language_overrides,
         };
     }
@@ -864,8 +873,6 @@ pub(crate) fn parse_args() -> Mode {
     let print_unchanged = !matches.get_flag("skip-unchanged");
 
     let set_exit_code = matches.get_flag("exit-code");
-
-    let strip_cr = matches.get_one::<String>("strip-cr").map(|s| s.as_str()) == Some("on");
 
     let check_only = matches.get_flag("check-only");
 
