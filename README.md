@@ -21,6 +21,30 @@ their syntax.
 ^ Difftastic understands exactly which pieces of syntax have changed,
 and can highlight them in context.
 
+### Try it yourself
+
+Save these two JavaScript files and run `difft before.js after.js`:
+
+```sh
+cat > before.js <<'EOF'
+function greet(name) {
+  return "Hello, " + name + "!";
+}
+EOF
+
+cat > after.js <<'EOF'
+function greet(name) {
+  return `Hi, ${name}!`;
+}
+EOF
+
+difft before.js after.js
+```
+
+The example changes both the message and the string construction, so the
+structural diff highlights the changed expression rather than treating the
+whole file as changed.
+
 ![Screenshot of difftastic and HTML](img/html.png)
 
 ^ Difftastic understands when whitespace matters, and when it's just
