@@ -98,8 +98,8 @@ fn is_context_node(kind: &str) -> bool {
 
 /// Node kinds that are anonymous function expressions. The kinds that are
 /// always a context are in `is_context_node()`; the rest are a context only
-/// when a declaration or assignment names them, which `naming_declaration()`
-/// finds.
+/// when a declaration or assignment names them (`naming_declaration()`) or a
+/// call receives them (`call_argument()`).
 fn is_anonymous_function_node(kind: &str) -> bool {
     matches!(
         kind,
@@ -112,6 +112,9 @@ fn is_anonymous_function_node(kind: &str) -> bool {
             | "lambda_expression"
             | "lambda_literal"
             | "anonymous_function"
+            | "block"
+            | "block_literal"
+            | "do_block"
     )
 }
 
@@ -450,6 +453,157 @@ fn naming_declaration<'tree>(
     }
 }
 
+/// Node kinds that hold the arguments of a call.
+fn is_argument_container(kind: &str) -> bool {
+    matches!(kind, "arguments" | "argument_list" | "value_arguments")
+}
+
+/// Node kinds that are a call expression.
+fn is_call_node(kind: &str) -> bool {
+    matches!(
+        kind,
+        "call"
+            | "call_expression"
+            | "function_call"
+            | "function_call_expression"
+            | "invocation_expression"
+            | "member_call_expression"
+            | "message_expression"
+            | "method_invocation"
+            | "new_expression"
+            | "object_creation_expression"
+    )
+}
+
+/// Whether a direct child of an argument container is an anonymous function
+/// argument. Some grammars wrap every argument in an `argument` or
+/// `value_argument` node.
+fn is_anonymous_argument(node: &tree_sitter::Node) -> bool {
+    if is_anonymous_function_node(node.kind()) {
+        return true;
+    }
+    matches!(node.kind(), "argument" | "value_argument")
+        && last_named_child(node).is_some_and(|child| is_anonymous_function_node(child.kind()))
+}
+
+/// The number of direct anonymous function arguments of a call.
+fn anonymous_argument_count(container: &tree_sitter::Node) -> usize {
+    let mut cursor = container.walk();
+    container
+        .named_children(&mut cursor)
+        .filter(|child| is_anonymous_argument(child))
+        .count()
+}
+
+/// The call that receives an anonymous function as its only anonymous
+/// argument. The signature starts at the call, so that
+/// `g.before_test("whatever", function()` keeps the call that the function is
+/// passed to.
+fn call_argument<'tree>(node: &tree_sitter::Node<'tree>) -> Option<tree_sitter::Node<'tree>> {
+    if !is_anonymous_function_node(node.kind()) {
+        return None;
+    }
+    let parent = node.parent()?;
+    // Ruby's block is the call's only block argument.
+    if parent.kind() == "call"
+        && parent.child_by_field_name("block").map(|block| block.id()) == Some(node.id())
+    {
+        return Some(parent);
+    }
+    // Objective-C's block literal sits directly in the message expression,
+    // `[obj bar:^{ ... }]`.
+    if is_call_node(parent.kind()) {
+        return (anonymous_argument_count(&parent) == 1).then_some(parent);
+    }
+    // Swift's trailing closure sits directly in the call suffix.
+    if parent.kind() == "call_suffix" {
+        let call = parent.parent()?;
+        if !is_call_node(call.kind()) {
+            return None;
+        }
+        let mut cursor = parent.walk();
+        let mut anonymous = 0;
+        for child in parent.named_children(&mut cursor) {
+            if is_anonymous_function_node(child.kind()) {
+                anonymous += 1;
+            } else if child.kind() == "value_arguments" {
+                anonymous += anonymous_argument_count(&child);
+            }
+        }
+        return (anonymous == 1).then_some(call);
+    }
+    // Kotlin's trailing lambda sits directly in the call suffix; the other
+    // grammars wrap the function in its argument list, sometimes through an
+    // `argument` or `value_argument` node.
+    if parent.kind() == "annotated_lambda" {
+        let suffix = parent.parent()?;
+        let call = suffix.parent()?;
+        if suffix.kind() != "call_suffix"
+            || !is_call_node(call.kind())
+            || last_named_child(&parent).map(|child| child.id()) != Some(node.id())
+        {
+            return None;
+        }
+        let mut cursor = suffix.walk();
+        let lambdas = suffix
+            .named_children(&mut cursor)
+            .filter(|child| child.kind() == "annotated_lambda")
+            .count();
+        return (lambdas == 1).then_some(call);
+    }
+    let container = match parent.kind() {
+        "argument" | "value_argument" => parent.parent()?,
+        _ => parent,
+    };
+    if !is_argument_container(container.kind()) {
+        return None;
+    }
+    let parent_of_container = container.parent()?;
+    let call = match parent_of_container.kind() {
+        "call_suffix" => parent_of_container.parent()?,
+        _ => parent_of_container,
+    };
+    if !is_call_node(call.kind()) {
+        return None;
+    }
+    match call.child_by_field_name("arguments") {
+        Some(arguments) if arguments.id() != container.id() => return None,
+        // Kotlin and Swift keep the arguments in a `call_suffix`; Elixir and
+        // PHP expose the argument list as an unnamed child of the call.
+        _ => {}
+    }
+    if anonymous_argument_count(&container) != 1 {
+        return None;
+    }
+    Some(call)
+}
+
+/// The call a `do` block belongs to, as a context: the signature runs from
+/// the call to the first statement of the block, so `foo do` is shown.
+fn do_block_context(src: &str, node: &tree_sitter::Node) -> Option<String> {
+    if node.kind() != "do_block" {
+        return None;
+    }
+    let call = node.parent()?;
+    if call.kind() != "call" {
+        return None;
+    }
+    // Ruby keeps its block as the call's `block` field; the anonymous
+    // function path names that one.
+    if call.child_by_field_name("block").map(|block| block.id()) == Some(node.id()) {
+        return None;
+    }
+    let mut cursor = node.walk();
+    let body = node.named_children(&mut cursor).next()?;
+    let text = &src[call.start_byte()..body.start_byte()];
+    let signature = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if signature.is_empty() {
+        None
+    } else {
+        Some(signature)
+    }
+}
+
 /// The container a declaration defines, when the grammar keeps the name and the
 /// container in one node, as in Zig's `const X = struct { ... }`.
 fn container_declaration<'tree>(
@@ -500,7 +654,8 @@ fn find_context_from_cursor(
     // entire function, which then often is not the same on the left and
     // right sides).
     let container = container_declaration(&node);
-    let prefix = naming_declaration(src, &node);
+    let prefix = naming_declaration(src, &node).or_else(|| call_argument(&node));
+    let block = do_block_context(src, &node);
     // An anonymous function is a context only when it carries its own name;
     // otherwise the enclosing definition, or the language name, is shown.
     let named_anonymous = prefix.is_some()
@@ -512,7 +667,9 @@ fn find_context_from_cursor(
         is_context_node(node.kind()) || container.is_some() || prefix.is_some()
     };
     let mut context = None;
-    if eligible {
+    if let Some(block) = block {
+        context = Some(block);
+    } else if eligible {
         // The grammars name the body with a `body` field; Haskell's class uses
         // `declarations`, Zig's container is a child of the declaration that
         // names it, and the rest are covered by `is_body_node()`.
@@ -533,6 +690,16 @@ fn find_context_from_cursor(
                             && context_point <= clause.end_position()
                     });
                 clause.and_then(|clause| clause.child_by_field_name("right"))
+            })
+            .or_else(|| {
+                // Scala's brace block is the lambda it wraps:
+                // `list.map { x => ... }`.
+                if node.kind() != "block" || node.named_child_count() != 1 {
+                    return None;
+                }
+                let mut block_cursor = node.walk();
+                let child = node.named_children(&mut block_cursor).next()?;
+                (child.kind() == "lambda_expression").then_some(child)
             })
             .or(container);
         let body_id = body.map(|body| body.id());
@@ -586,11 +753,12 @@ fn find_context_from_cursor(
         }
         cursor.goto_parent();
         if seen_body && (!possible_new_context.is_empty() || prefix.is_some()) {
-            // An anonymous function keeps the declaration that names it, so
-            // that `local fn = function()` is the context rather than the
-            // bare `function()`. A parameterless lambda has no tokens of
-            // its own before the body, so the prefix is the whole context:
-            // `cb: () -> Unit =` for a Kotlin default.
+            // An anonymous function keeps the declaration that names it or
+            // the call that receives it, so that `local fn = function()` and
+            // `g.before_test("whatever", function()` are the context rather
+            // than the bare `function()`. A parameterless lambda has no
+            // tokens of its own before the body, so the prefix is the whole
+            // context: `cb: () -> Unit =` for a Kotlin default.
             if let Some(prefix) = prefix {
                 let prefix = &src[prefix.start_byte()..node.start_byte()];
                 possible_new_context = format!("{prefix}{possible_new_context}");
@@ -1149,6 +1317,25 @@ int main(int argc, char **argv) {
             "fn main() {\n    let v = vec![1];\n    v.iter().map(|x| {\n        x\n    });\n}\n";
         assert_eq!(
             context_at(src, Language::Rust, 3),
+            Some("v.iter().map(|x|".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_rust_method_callback() {
+        let src =
+            "impl S {\n    fn process(&self) {\n        v.iter().map(|x| {\n            x * 2\n        });\n    }\n}\n";
+        assert_eq!(
+            context_at(src, Language::Rust, 3),
+            Some("v.iter().map(|x|".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_rust_unnamed_closure_keeps_outer_function() {
+        let src = "fn main() {\n    let v = (1, || {\n        1\n    });\n}\n";
+        assert_eq!(
+            context_at(src, Language::Rust, 2),
             Some("fn main()".to_string())
         );
     }
@@ -1222,6 +1409,162 @@ int main(int argc, char **argv) {
         assert_eq!(
             context_at(src, Language::Php, 2),
             Some("$fn = function ($x)".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_lua_callback() {
+        let src = "g.before_test(\"whatever\", function(x)\n  return x\nend)\n";
+        assert_eq!(
+            context_at(src, Language::Lua, 1),
+            Some("g.before_test(\"whatever\", function(x)".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_lua_callback_skips_two_callbacks() {
+        let src = "g.run(function(x)\n  return x\nend, function(y)\n  return y\nend)\n";
+        assert_eq!(context_at(src, Language::Lua, 1), None);
+    }
+
+    #[test]
+    fn test_find_context_lua_callback_uses_inner_call() {
+        let src = "g.outer(g.inner(function(x)\n  return x\nend))\n";
+        assert_eq!(
+            context_at(src, Language::Lua, 1),
+            Some("g.inner(function(x)".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_js_callback() {
+        let src = "apply(\"x\", (a) => {\n  return a;\n});\n";
+        assert_eq!(
+            context_at(src, Language::JavaScript, 1),
+            Some("apply(\"x\", (a) =>".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_js_callback_function_expression() {
+        let src = "apply(\"x\", function(a) {\n  return a;\n});\n";
+        assert_eq!(
+            context_at(src, Language::JavaScript, 1),
+            Some("apply(\"x\", function(a)".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_js_callback_skips_two_callbacks() {
+        let src = "apply((a) => {\n  return a;\n}, (b) => {\n  return b;\n});\n";
+        assert_eq!(context_at(src, Language::JavaScript, 1), None);
+    }
+
+    #[test]
+    fn test_find_context_go_callback() {
+        let src = "package main\n\nfunc main() {\n\tapply(\"x\", func(a int) int {\n\t\treturn a\n\t})\n}\n";
+        assert_eq!(
+            context_at(src, Language::Go, 4),
+            Some("apply(\"x\", func(a int) int".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_rust_callback() {
+        let src = "fn main() {\n    apply(\"x\", |a: i32| {\n        a\n    });\n}\n";
+        assert_eq!(
+            context_at(src, Language::Rust, 2),
+            Some("apply(\"x\", |a: i32|".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_rust_callback_skips_two_closures() {
+        let src = "fn main() {\n    apply(|| {\n        1\n    }, || {\n        2\n    });\n}\n";
+        assert_eq!(
+            context_at(src, Language::Rust, 2),
+            Some("fn main()".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_python_callback() {
+        let src = "apply(\"x\", lambda a: (\n    a\n))\n";
+        assert_eq!(
+            context_at(src, Language::Python, 1),
+            Some("apply(\"x\", lambda a:".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_ruby_callback() {
+        let src = "apply(\"x\", ->(a) {\n  a\n})\n";
+        assert_eq!(
+            context_at(src, Language::Ruby, 1),
+            Some("apply(\"x\", ->(a)".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_csharp_callback() {
+        let src = "class C {\n    void M() {\n        Apply(\"x\", (a) => {\n            return a;\n        });\n    }\n}\n";
+        assert_eq!(
+            context_at(src, Language::CSharp, 3),
+            Some("Apply(\"x\", (a) =>".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_cpp_callback() {
+        let src = "int main() {\n    apply(\"x\", [](int a) {\n        return a;\n    });\n}\n";
+        assert_eq!(
+            context_at(src, Language::CPlusPlus, 2),
+            Some("apply(\"x\", [](int a)".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_java_callback() {
+        let src = "class C {\n    void m() {\n        apply(\"x\", a -> {\n            return a;\n        });\n    }\n}\n";
+        assert_eq!(
+            context_at(src, Language::Java, 3),
+            Some("apply(\"x\", a ->".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_kotlin_callback() {
+        let src = "fun main() {\n    apply(\"x\", { a: Int ->\n        a\n    })\n}\n";
+        assert_eq!(
+            context_at(src, Language::Kotlin, 2),
+            Some("apply(\"x\", { a: Int ->".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_kotlin_trailing_lambda() {
+        let src = "fun main() {\n    list.map { a ->\n        a\n    }\n}\n";
+        assert_eq!(
+            context_at(src, Language::Kotlin, 2),
+            Some("list.map { a ->".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_swift_callback() {
+        let src = "apply(\"x\", { (a: Int) -> Int in\n    a\n})\n";
+        assert_eq!(
+            context_at(src, Language::Swift, 1),
+            Some("apply(\"x\", { (a: Int) -> Int in".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_php_callback() {
+        let src = "<?php\napply(\"x\", function ($a) {\n    return $a;\n});\n";
+        assert_eq!(
+            context_at(src, Language::Php, 2),
+            Some("apply(\"x\", function ($a)".to_string())
         );
     }
 
@@ -1355,6 +1698,44 @@ int main(int argc, char **argv) {
     }
 
     #[test]
+    fn test_find_context_more_trailing_blocks() {
+        let cases = [
+            (
+                "Enum.map(list, fn x ->\n  x\nend)\n",
+                Language::Elixir,
+                1,
+                "Enum.map(list, fn x ->",
+            ),
+            ("if cond do\n  x\nend\n", Language::Elixir, 1, "if cond do"),
+            (
+                "Enum.map list do\n  x\nend\n",
+                Language::Elixir,
+                1,
+                "Enum.map list do",
+            ),
+            (
+                "items.map do\n  _1\nend\n",
+                Language::Ruby,
+                1,
+                "items.map do",
+            ),
+            (
+                "foo(\"x\") { (y) in\n    y\n}\n",
+                Language::Swift,
+                1,
+                "foo(\"x\") { (y) in",
+            ),
+        ];
+        for (src, language, row, expected) in cases {
+            assert_eq!(
+                context_at(src, language, row),
+                Some(expected.to_string()),
+                "{language:?}: {src}"
+            );
+        }
+    }
+
+    #[test]
     fn test_find_context_go_keyed_element() {
         let src = "var fns = map[string]func(){\n\t\"a\": func() {\n\t\ta()\n\t\tb()\n\t},\n}\n";
         assert_eq!(
@@ -1364,13 +1745,89 @@ int main(int argc, char **argv) {
     }
 
     #[test]
+    fn test_find_context_object_creation_callback() {
+        let cases = [
+            (
+                "class C {\n    void m() {\n        new Thread(() -> {\n            return;\n        });\n    }\n}\n",
+                Language::Java,
+                3,
+                "new Thread(() ->",
+            ),
+            (
+                "new Foo(() => {\n  return 1;\n});\n",
+                Language::JavaScript,
+                1,
+                "new Foo(() =>",
+            ),
+            (
+                "class C {\n    void M() {\n        new Foo(() => {\n            return;\n        });\n    }\n}\n",
+                Language::CSharp,
+                3,
+                "new Foo(() =>",
+            ),
+            (
+                "<?php\nnew Foo(function ($x) {\n    return $x;\n});\n",
+                Language::Php,
+                2,
+                "new Foo(function ($x)",
+            ),
+        ];
+        for (src, language, row, expected) in cases {
+            assert_eq!(
+                context_at(src, language, row),
+                Some(expected.to_string()),
+                "{language:?}: {src}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_find_context_objc_message_block() {
+        let src = "void f(void) {\n    [obj bar:^{\n        x();\n    }];\n}\n";
+        assert_eq!(
+            context_at(src, Language::ObjC, 2),
+            Some("[obj bar:^".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_scala_brace_block() {
+        let src = "list.map { x =>\n  x + 1\n}\n";
+        assert_eq!(
+            context_at(src, Language::Scala, 1),
+            Some("list.map {".to_string())
+        );
+    }
+
+    #[test]
     fn test_find_context_trailing_blocks() {
-        let cases = [(
-            "f = fn x ->\n  x\nend\n",
-            Language::Elixir,
-            1,
-            "f = fn x ->",
-        )];
+        let cases = [
+            (
+                "foo { (x) in\n    x\n}\n",
+                Language::Swift,
+                2,
+                "foo { (x) in",
+            ),
+            (
+                "items.map { |x|\n  x\n}\n",
+                Language::Ruby,
+                1,
+                "items.map { |x|",
+            ),
+            (
+                "items.map do |x|\n  x\nend\n",
+                Language::Ruby,
+                1,
+                "items.map do |x|",
+            ),
+            (
+                "f = fn x ->\n  x\nend\n",
+                Language::Elixir,
+                1,
+                "f = fn x ->",
+            ),
+            ("foo do\n  x\nend\n", Language::Elixir, 1, "foo do"),
+        ];
         for (src, language, row, expected) in cases {
             assert_eq!(
                 context_at(src, language, row),
