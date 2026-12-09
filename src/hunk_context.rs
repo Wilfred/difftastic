@@ -2,8 +2,33 @@
 
 use line_numbers::LineNumber;
 
-/// Find the context for the first displayed line of a hunk, if both
-/// sides agree on it.
+/// The context shown for a hunk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum HunkContext {
+    /// The two sides agree on the signature.
+    Same(String),
+    /// The signatures differ; show the signature with its changes marked.
+    Changed { lhs: String, rhs: String },
+}
+
+/// The kind of change a signature segment carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SignatureChange {
+    Equal,
+    Removed,
+    Added,
+}
+
+/// A run of signature tokens with the same change kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SignatureSegment {
+    pub(crate) text: String,
+    pub(crate) change: SignatureChange,
+}
+
+/// Find the context for the first displayed line of a hunk. Both sides must
+/// have a context; when they differ, the context is a diff of the two
+/// signatures if the signatures are similar enough.
 pub(crate) fn for_hunk(
     lhs_src: &str,
     rhs_src: &str,
@@ -11,7 +36,7 @@ pub(crate) fn for_hunk(
     rhs_tree: Option<&tree_sitter::Tree>,
     lhs_min_line_num: Option<LineNumber>,
     rhs_min_line_num: Option<LineNumber>,
-) -> Option<String> {
+) -> Option<HunkContext> {
     // Regular diff typically shows the context based on what's
     // outside the first line (i.e., the incoming context). We choose
     // to do the same; an alternative would be to look at the entire
@@ -35,9 +60,243 @@ pub(crate) fn for_hunk(
     let lhs_context = find_context(lhs_src, lhs_tree, lhs_p)?;
     let rhs_context = find_context(rhs_src, rhs_tree, rhs_p)?;
     if lhs_context == rhs_context {
-        Some(lhs_context)
+        Some(HunkContext::Same(lhs_context))
+    } else if signature_similarity(&lhs_context, &rhs_context) >= MIN_SIGNATURE_SIMILARITY {
+        Some(HunkContext::Changed {
+            lhs: lhs_context,
+            rhs: rhs_context,
+        })
     } else {
         None
+    }
+}
+
+/// The share of tokens two signatures must have in common for their diff to
+/// be shown. Below it the two sides are different definitions rather than one
+/// changed signature, and the language name is shown instead.
+const MIN_SIGNATURE_SIMILARITY: f32 = 0.5;
+
+/// The byte ranges of the tokens of a signature. A token is a run of
+/// identifier characters or a single punctuation character; whitespace is
+/// skipped, so a name and its opening parenthesis are separate tokens.
+fn signature_tokens(src: &str) -> Vec<(usize, usize)> {
+    let mut tokens = Vec::new();
+    let mut start = None;
+    for (offset, ch) in src.char_indices() {
+        if ch.is_whitespace() {
+            if let Some(start) = start.take() {
+                tokens.push((start, offset));
+            }
+        } else if ch.is_alphanumeric() || ch == '_' {
+            if start.is_none() {
+                start = Some(offset);
+            }
+        } else {
+            if let Some(start) = start.take() {
+                tokens.push((start, offset));
+            }
+            tokens.push((offset, offset + ch.len_utf8()));
+        }
+    }
+    if let Some(start) = start {
+        tokens.push((start, src.len()));
+    }
+    tokens
+}
+
+/// The number of leading and trailing tokens the two token lists share.
+fn common_token_edges(
+    lhs: &str,
+    lhs_tokens: &[(usize, usize)],
+    rhs: &str,
+    rhs_tokens: &[(usize, usize)],
+) -> (usize, usize) {
+    let mut prefix = 0;
+    while prefix < lhs_tokens.len()
+        && prefix < rhs_tokens.len()
+        && lhs[lhs_tokens[prefix].0..lhs_tokens[prefix].1]
+            == rhs[rhs_tokens[prefix].0..rhs_tokens[prefix].1]
+    {
+        prefix += 1;
+    }
+
+    let mut suffix = 0;
+    while suffix < lhs_tokens.len() - prefix
+        && suffix < rhs_tokens.len() - prefix
+        && lhs[lhs_tokens[lhs_tokens.len() - 1 - suffix].0
+            ..lhs_tokens[lhs_tokens.len() - 1 - suffix].1]
+            == rhs[rhs_tokens[rhs_tokens.len() - 1 - suffix].0
+                ..rhs_tokens[rhs_tokens.len() - 1 - suffix].1]
+    {
+        suffix += 1;
+    }
+
+    (prefix, suffix)
+}
+
+/// The lengths of the longest common subsequence of every pair of token
+/// prefixes.
+fn lcs_table(
+    lhs: &str,
+    lhs_tokens: &[(usize, usize)],
+    rhs: &str,
+    rhs_tokens: &[(usize, usize)],
+) -> Vec<Vec<u32>> {
+    let mut table = vec![vec![0; rhs_tokens.len() + 1]; lhs_tokens.len() + 1];
+    for i in 1..=lhs_tokens.len() {
+        for j in 1..=rhs_tokens.len() {
+            let lhs_token = &lhs[lhs_tokens[i - 1].0..lhs_tokens[i - 1].1];
+            let rhs_token = &rhs[rhs_tokens[j - 1].0..rhs_tokens[j - 1].1];
+            table[i][j] = if lhs_token == rhs_token {
+                table[i - 1][j - 1] + 1
+            } else {
+                table[i - 1][j].max(table[i][j - 1])
+            };
+        }
+    }
+    table
+}
+
+/// The share of the longer signature's tokens that the two have in common.
+fn signature_similarity(lhs: &str, rhs: &str) -> f32 {
+    let lhs_tokens = signature_tokens(lhs);
+    let rhs_tokens = signature_tokens(rhs);
+    let table = lcs_table(lhs, &lhs_tokens, rhs, &rhs_tokens);
+    let common = table[lhs_tokens.len()][rhs_tokens.len()];
+    let total = lhs_tokens.len().max(rhs_tokens.len());
+    if total == 0 {
+        1.0
+    } else {
+        common as f32 / total as f32
+    }
+}
+
+/// The differing part of two signatures, quoting one common token on each
+/// side when one signature only gained or lost tokens, so that the change is
+/// anchored.
+pub(crate) fn signature_diff(lhs: &str, rhs: &str) -> String {
+    let lhs_tokens = signature_tokens(lhs);
+    let rhs_tokens = signature_tokens(rhs);
+    let (prefix, suffix) = common_token_edges(lhs, &lhs_tokens, rhs, &rhs_tokens);
+    let mut lhs_start = prefix;
+    let mut lhs_end = lhs_tokens.len() - suffix;
+    let mut rhs_start = prefix;
+    let mut rhs_end = rhs_tokens.len() - suffix;
+
+    if lhs_start == lhs_end || rhs_start == rhs_end {
+        if lhs_start > 0 {
+            lhs_start -= 1;
+            rhs_start -= 1;
+        }
+        if lhs_end < lhs_tokens.len() {
+            lhs_end += 1;
+            rhs_end += 1;
+        }
+    }
+
+    let lhs_mid = token_range_slice(lhs, &lhs_tokens[lhs_start..lhs_end]);
+    let rhs_mid = token_range_slice(rhs, &rhs_tokens[rhs_start..rhs_end]);
+    format!("{lhs_mid} -> {rhs_mid}")
+}
+
+/// The two signatures aligned token by token, with the unchanged tokens
+/// shared and the differing ones marked removed or added. The tokens are
+/// joined back with the whitespace of their own source, so the result reads
+/// as the signature with the changes in place.
+pub(crate) fn signature_segments<'a>(lhs: &'a str, rhs: &'a str) -> Vec<SignatureSegment> {
+    struct Aligned<'a> {
+        text: &'a str,
+        change: SignatureChange,
+        lhs_span: Option<(usize, usize)>,
+        rhs_span: Option<(usize, usize)>,
+    }
+
+    let lhs_tokens = signature_tokens(lhs);
+    let rhs_tokens = signature_tokens(rhs);
+    let table = lcs_table(lhs, &lhs_tokens, rhs, &rhs_tokens);
+
+    // Walk the alignment backwards, then put the tokens back in source order.
+    let mut aligned = Vec::new();
+    let (mut i, mut j) = (lhs_tokens.len(), rhs_tokens.len());
+    while i > 0 || j > 0 {
+        let equal = i > 0
+            && j > 0
+            && &lhs[lhs_tokens[i - 1].0..lhs_tokens[i - 1].1]
+                == &rhs[rhs_tokens[j - 1].0..rhs_tokens[j - 1].1];
+        if equal {
+            aligned.push(Aligned {
+                text: &rhs[rhs_tokens[j - 1].0..rhs_tokens[j - 1].1],
+                change: SignatureChange::Equal,
+                lhs_span: Some(lhs_tokens[i - 1]),
+                rhs_span: Some(rhs_tokens[j - 1]),
+            });
+            i -= 1;
+            j -= 1;
+        } else if i > 0 && (j == 0 || table[i - 1][j] > table[i][j - 1]) {
+            aligned.push(Aligned {
+                text: &lhs[lhs_tokens[i - 1].0..lhs_tokens[i - 1].1],
+                change: SignatureChange::Removed,
+                lhs_span: Some(lhs_tokens[i - 1]),
+                rhs_span: None,
+            });
+            i -= 1;
+        } else {
+            aligned.push(Aligned {
+                text: &rhs[rhs_tokens[j - 1].0..rhs_tokens[j - 1].1],
+                change: SignatureChange::Added,
+                lhs_span: None,
+                rhs_span: Some(rhs_tokens[j - 1]),
+            });
+            j -= 1;
+        }
+    }
+    aligned.reverse();
+
+    // A space is inserted unless the two tokens were adjacent on the side
+    // they both come from; a removed token and an added token have no common
+    // side and are always separated.
+    fn separated(prev: &Aligned, next: &Aligned) -> bool {
+        let spans = match (prev.change, next.change) {
+            (SignatureChange::Equal, SignatureChange::Equal)
+            | (SignatureChange::Equal, SignatureChange::Added)
+            | (SignatureChange::Added, SignatureChange::Equal)
+            | (SignatureChange::Added, SignatureChange::Added) => prev.rhs_span.zip(next.rhs_span),
+            (SignatureChange::Equal, SignatureChange::Removed)
+            | (SignatureChange::Removed, SignatureChange::Equal)
+            | (SignatureChange::Removed, SignatureChange::Removed) => {
+                prev.lhs_span.zip(next.lhs_span)
+            }
+            _ => return true,
+        };
+        match spans {
+            Some((prev_span, next_span)) => prev_span.1 != next_span.0,
+            None => true,
+        }
+    }
+
+    let mut segments: Vec<SignatureSegment> = Vec::new();
+    for (index, token) in aligned.iter().enumerate() {
+        let mut text = String::new();
+        if index > 0 && separated(&aligned[index - 1], token) {
+            text.push(' ');
+        }
+        text.push_str(token.text);
+        match segments.last_mut() {
+            Some(segment) if segment.change == token.change => segment.text.push_str(&text),
+            _ => segments.push(SignatureSegment {
+                text,
+                change: token.change,
+            }),
+        }
+    }
+    segments
+}
+
+/// The source text covered by a run of tokens.
+fn token_range_slice<'src>(src: &'src str, tokens: &[(usize, usize)]) -> &'src str {
+    match (tokens.first(), tokens.last()) {
+        (Some(first), Some(last)) => &src[first.0..last.1],
+        _ => "",
     }
 }
 
@@ -1526,8 +1785,66 @@ int main(int argc, char **argv) {
         let lhs_tree = tsp::to_tree(lhs_src, &tsp::from_language(Language::C));
         let rhs_tree = tsp::to_tree(rhs_src, &tsp::from_language(Language::C));
 
-        // The function signatures differ, so there is no context that
-        // both sides agree on.
+        // The signatures differ but are similar, so their diff is shown.
+        assert_eq!(
+            for_hunk(
+                lhs_src,
+                rhs_src,
+                Some(&lhs_tree),
+                Some(&rhs_tree),
+                Some(1.into()),
+                Some(1.into()),
+            ),
+            Some(HunkContext::Changed {
+                lhs: "int foo(int x)".to_string(),
+                rhs: "int foo(long x)".to_string(),
+            })
+        );
+
+        // With the same function on both sides, the signature is shown.
+        assert_eq!(
+            for_hunk(
+                lhs_src,
+                lhs_src,
+                Some(&lhs_tree),
+                Some(&lhs_tree),
+                Some(1.into()),
+                Some(1.into()),
+            ),
+            Some(HunkContext::Same("int foo(int x)".to_string()))
+        );
+    }
+
+    #[test]
+    fn test_find_context_for_hunk_rename() {
+        let lhs_src = "int foo(int x) {\n  return x;\n}\n";
+        let rhs_src = "int bar(int x) {\n  return x;\n}\n";
+        let lhs_tree = tsp::to_tree(lhs_src, &tsp::from_language(Language::C));
+        let rhs_tree = tsp::to_tree(rhs_src, &tsp::from_language(Language::C));
+
+        assert_eq!(
+            for_hunk(
+                lhs_src,
+                rhs_src,
+                Some(&lhs_tree),
+                Some(&rhs_tree),
+                Some(1.into()),
+                Some(1.into()),
+            ),
+            Some(HunkContext::Changed {
+                lhs: "int foo(int x)".to_string(),
+                rhs: "int bar(int x)".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn test_find_context_for_hunk_skips_dissimilar_signatures() {
+        let lhs_src = "int foo(int x) {\n  return x;\n}\n";
+        let rhs_src = "void bar(char *name, double value, long count) {\n  return;\n}\n";
+        let lhs_tree = tsp::to_tree(lhs_src, &tsp::from_language(Language::C));
+        let rhs_tree = tsp::to_tree(rhs_src, &tsp::from_language(Language::C));
+
         assert_eq!(
             for_hunk(
                 lhs_src,
@@ -1539,18 +1856,73 @@ int main(int argc, char **argv) {
             ),
             None
         );
+    }
 
-        // With the same function on both sides, the context is shown.
+    #[test]
+    fn test_signature_diff_rename() {
         assert_eq!(
-            for_hunk(
-                lhs_src,
-                lhs_src,
-                Some(&lhs_tree),
-                Some(&lhs_tree),
-                Some(1.into()),
-                Some(1.into()),
+            signature_diff("int foo(int x)", "int bar(int x)"),
+            "foo -> bar"
+        );
+    }
+
+    #[test]
+    fn test_signature_diff_added_parameter() {
+        assert_eq!(
+            signature_diff(
+                "static bool f(struct stmt *stmt)",
+                "static bool f(struct stmt *stmt, struct region *region)"
             ),
-            Some("int foo(int x)".to_string())
+            "stmt) -> stmt, struct region *region)"
+        );
+    }
+
+    #[test]
+    fn test_signature_segments_rename() {
+        assert_eq!(
+            signature_segments("int foo(int x)", "int bar(int x)"),
+            vec![
+                SignatureSegment {
+                    text: "int".to_string(),
+                    change: SignatureChange::Equal,
+                },
+                SignatureSegment {
+                    text: " foo".to_string(),
+                    change: SignatureChange::Removed,
+                },
+                SignatureSegment {
+                    text: " bar".to_string(),
+                    change: SignatureChange::Added,
+                },
+                SignatureSegment {
+                    text: "(int x)".to_string(),
+                    change: SignatureChange::Equal,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn test_signature_segments_added_parameter() {
+        assert_eq!(
+            signature_segments(
+                "static bool f(struct stmt *stmt)",
+                "static bool f(struct stmt *stmt, struct region *region)"
+            ),
+            vec![
+                SignatureSegment {
+                    text: "static bool f(struct stmt *stmt".to_string(),
+                    change: SignatureChange::Equal,
+                },
+                SignatureSegment {
+                    text: ", struct region *region".to_string(),
+                    change: SignatureChange::Added,
+                },
+                SignatureSegment {
+                    text: ")".to_string(),
+                    change: SignatureChange::Equal,
+                },
+            ]
         );
     }
 
@@ -1713,6 +2085,38 @@ int main(int argc, char **argv) {
     }
 
     #[test]
+    fn test_signature_similarity_at_the_floor() {
+        // Four tokens against two: exactly MIN_SIGNATURE_SIMILARITY, which
+        // for_hunk keeps.
+        assert_eq!(signature_similarity("a b c d", "a b"), 0.5);
+    }
+
+    #[test]
+    fn test_signature_segments_type_change() {
+        assert_eq!(
+            signature_segments("int foo(int x)", "int foo(long x)"),
+            vec![
+                SignatureSegment {
+                    text: "int foo(".to_string(),
+                    change: SignatureChange::Equal,
+                },
+                SignatureSegment {
+                    text: "int".to_string(),
+                    change: SignatureChange::Removed,
+                },
+                SignatureSegment {
+                    text: " long".to_string(),
+                    change: SignatureChange::Added,
+                },
+                SignatureSegment {
+                    text: " x)".to_string(),
+                    change: SignatureChange::Equal,
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn test_find_context_for_hunk_in_struct() {
         let lhs_src = "struct point {\n  int x;\n};\n";
         let rhs_src = "struct point {\n  int x;\n  int y;\n};\n";
@@ -1730,7 +2134,7 @@ int main(int argc, char **argv) {
                 Some(1.into()),
                 Some(1.into()),
             ),
-            Some("struct point".to_string())
+            Some(HunkContext::Same("struct point".to_string()))
         );
     }
 
@@ -2125,7 +2529,6 @@ int main(int argc, char **argv) {
             Some("apply(\"x\", function ($a)".to_string())
         );
     }
-
     #[test]
     fn test_find_context_bare_anonymous_functions_keep_enclosing_context() {
         let cases = [
