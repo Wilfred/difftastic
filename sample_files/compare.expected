@@ -23,7 +23,7 @@ sample_files/b2_math_1.h sample_files/b2_math_2.h
 cd7a911acb2a3530f0916d5d57495442  -
 
 sample_files/bad_combine_1.rs sample_files/bad_combine_2.rs
-4afc987910c18b5c5b7298f42d3a9c34  -
+d5c98cf313877f5edbcd154a3d11c940  -
 
 sample_files/big_text_hunk_1.txt sample_files/big_text_hunk_2.txt
 fc26d41a5ff771670e04033b177973d2  -
@@ -47,7 +47,7 @@ sample_files/comments_1.rs sample_files/comments_2.rs
 d8c3c256de454bc23944cf1a4300c66e  -
 
 sample_files/context_1.rs sample_files/context_2.rs
-e66d07ef74a9a938a586b73a2e32754e  -
+a882db681e160541bfc874a6f5f30444  -
 
 sample_files/contiguous_1.js sample_files/contiguous_2.js
 7ac6081dee02e3529a88defca194bc00  -
@@ -158,7 +158,7 @@ sample_files/metadata_1.clj sample_files/metadata_2.clj
 8762c3de7cdb95eb320d14c1c5440e37  -
 
 sample_files/modules_1.ml sample_files/modules_2.ml
-07e1872e32f8c11e4c3bb7ae3b3fe22f  -
+7312867d8f6e26e55285f43a496de11a  -
 
 sample_files/multibyte_1.py sample_files/multibyte_2.py
 eb1eef8be0f08b07ad79bd8ca328e2e5  -
@@ -242,13 +242,13 @@ sample_files/simple_1.txt sample_files/simple_2.txt
 b0a13567bfdd36c854d9d2f537c704de  -
 
 sample_files/slider_1.rs sample_files/slider_2.rs
-c662994d8467448066329d91a16068e5  -
+bfea563c9a806106d2f1dd4c49671ff7  -
 
 sample_files/slider_at_end_1.json sample_files/slider_at_end_2.json
 6c994cd99226f6584f74f531bb27d54f  -
 
 sample_files/slow_1.rs sample_files/slow_2.rs
-8e1abff0e033485117f07f3caaeb05e8  -
+318e00932604cd7f432c0031e7480ea9  -
 
 sample_files/small_1.js sample_files/small_2.js
 537213b9e82c12f8b3cb5f50c333605e  -
@@ -296,7 +296,7 @@ sample_files/typescript_1.ts sample_files/typescript_2.ts
 e15ceae53da7cfb308960f8c3f30b891  -
 
 sample_files/typing_1.ml sample_files/typing_2.ml
-ae41c3f5aa1ba13c2a424d3afa7ece6c  -
+00fc0e9799748f5a5e708e7b6ea36744  -
 
 sample_files/utf16_1.py sample_files/utf16_2.py
 bd9a1d79fd78185c94ce89ea7d4ac581  -
