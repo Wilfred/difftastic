@@ -11,6 +11,7 @@ use crate::constants::Side;
 use crate::display::context::{add_context, all_matched_lines_filled, opposite_positions};
 use crate::display::side_by_side::lines_with_novel;
 use crate::hash::{DftHashMap, DftHashSet};
+use crate::hunk_context::HunkContext;
 use crate::lines::split_on_newlines;
 use crate::parse::syntax::{zip_pad_shorter, MatchKind, MatchedPos};
 
@@ -27,7 +28,7 @@ pub(crate) struct Hunk {
     pub(crate) lines: Vec<(Option<LineNumber>, Option<LineNumber>)>,
     /// The context to show in the hunk header, computed while the parse trees
     /// are still available.
-    pub(crate) context: Option<String>,
+    pub(crate) context: Option<HunkContext>,
 }
 
 impl Hunk {

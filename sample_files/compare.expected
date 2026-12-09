@@ -1,5 +1,5 @@
 sample_files/Session_1.kt sample_files/Session_2.kt
-2f22590657bf74caa87d43dc28cdcb0b  -
+3018e67da505782f88cc6809e07e33da  -
 
 sample_files/ada_1.adb sample_files/ada_2.adb
 2c5a7ca4fe0a9b837b3055cf17b6b8d2  -
@@ -125,7 +125,7 @@ sample_files/java_1.java sample_files/java_2.java
 f4b15ddf3283e6c14d200efd06c0e85a  -
 
 sample_files/javascript_1.js sample_files/javascript_2.js
-82a0bffc576e1c57fd84c2f967662b85  -
+5b40dee4b0101e63b228edd0e512db07  -
 
 sample_files/javascript_simple_1.js sample_files/javascript_simple_2.js
 1a2fdfb7210a93c80a7ce7c0768920c3  -
@@ -140,7 +140,7 @@ sample_files/julia_1.jl sample_files/julia_2.jl
 b492674432e8456341b80a154ffef148  -
 
 sample_files/load_1.js sample_files/load_2.js
-8d6d58c44e3c24488fcb4f7f6ce60746  -
+20b1653981d63b4642099dc4260dbb56  -
 
 sample_files/long_line_1.txt sample_files/long_line_2.txt
 e8b5cc4b04030c79150aa70aaaa364b1  -
@@ -218,7 +218,7 @@ sample_files/qml_1.qml sample_files/qml_2.qml
 ec69003436e7780633b6224861c3cccf  -
 
 sample_files/r_1.R sample_files/r_2.R
-3c3f47ddb1e05732e8d9f3bd78cf5f7b  -
+c7fdec97de19a91b7d9edcfe60e629d4  -
 
 sample_files/racket_1.rkt sample_files/racket_2.rkt
 4debb7e7af49678aa19726acb5c55d7d  -
@@ -296,7 +296,7 @@ sample_files/typescript_1.ts sample_files/typescript_2.ts
 e15ceae53da7cfb308960f8c3f30b891  -
 
 sample_files/typing_1.ml sample_files/typing_2.ml
-00fc0e9799748f5a5e708e7b6ea36744  -
+e8f11acbf58f4ae3d6a0a9c772065f13  -
 
 sample_files/utf16_1.py sample_files/utf16_2.py
 bd9a1d79fd78185c94ce89ea7d4ac581  -

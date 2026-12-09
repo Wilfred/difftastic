@@ -79,7 +79,7 @@ pub(crate) fn print(
                 i + 1,
                 hunks.len(),
                 file_format,
-                hunk.context.as_deref(),
+                hunk.context.as_ref(),
                 display_options
             )
         );
