@@ -96,13 +96,22 @@ fn is_context_node(kind: &str) -> bool {
     )
 }
 
-/// Node kinds that are anonymous function expressions: a context only when
-/// the function carries its own name. A bare `function()` or `() =>` says
-/// less than the enclosing definition, so it is not shown on its own.
+/// Node kinds that are anonymous function expressions. The kinds that are
+/// always a context are in `is_context_node()`; the rest are a context only
+/// when a declaration or assignment names them, which `naming_declaration()`
+/// finds.
 fn is_anonymous_function_node(kind: &str) -> bool {
     matches!(
         kind,
-        "function_definition" | "function_expression" | "arrow_function" | "func_literal"
+        "function_definition"
+            | "function_expression"
+            | "arrow_function"
+            | "func_literal"
+            | "closure_expression"
+            | "lambda"
+            | "lambda_expression"
+            | "lambda_literal"
+            | "anonymous_function"
     )
 }
 
@@ -111,7 +120,12 @@ fn is_anonymous_function_node(kind: &str) -> bool {
 fn is_body_node(kind: &str) -> bool {
     matches!(
         kind,
-        "block" | "class_body" | "compound_statement" | "enum_class_body" | "function_body"
+        "block"
+            | "class_body"
+            | "compound_statement"
+            | "enum_class_body"
+            | "function_body"
+            | "statements"
     )
 }
 
@@ -193,6 +207,249 @@ fn append_signature_child(
     }
 }
 
+/// The number of named children of a node with the given kind.
+fn count_named_children(node: &tree_sitter::Node, kind: &str) -> usize {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor)
+        .filter(|child| child.kind() == kind)
+        .count()
+}
+
+/// The last named child of a node.
+fn last_named_child<'tree>(node: &tree_sitter::Node<'tree>) -> Option<tree_sitter::Node<'tree>> {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor).last()
+}
+
+/// The declaration or assignment that names an anonymous function, when the
+/// function is its only value. The signature starts at that node, so that
+/// `local fn = function()` keeps the name the function is bound to.
+fn naming_declaration<'tree>(
+    src: &str,
+    node: &tree_sitter::Node<'tree>,
+) -> Option<tree_sitter::Node<'tree>> {
+    if !is_anonymous_function_node(node.kind()) {
+        return None;
+    }
+    let parent = node.parent()?;
+    match parent.kind() {
+        // JavaScript, TypeScript, Java and C#: `const f = (x) => ...`,
+        // `IntUnaryOperator f = x -> ...`, `Func<int, int> f = x => ...`.
+        "variable_declarator" => {
+            let declaration = parent.parent()?;
+            if !matches!(
+                declaration.kind(),
+                "lexical_declaration" | "variable_declaration" | "local_variable_declaration"
+            ) {
+                return None;
+            }
+            if count_named_children(&declaration, "variable_declarator") != 1 {
+                return None;
+            }
+            // JavaScript and Java expose the value as a field, C# keeps it as
+            // the last named child of the declarator.
+            let is_value = match parent.child_by_field_name("value") {
+                Some(value) => value.id() == node.id(),
+                None => last_named_child(&parent).map(|child| child.id()) == Some(node.id()),
+            };
+            if !is_value {
+                return None;
+            }
+            Some(declaration)
+        }
+        // JavaScript, Python, Ruby and PHP: `f = (x) => ...`,
+        // `f = lambda x: x`, `$f = function () ...`.
+        "assignment" | "assignment_expression" => {
+            if parent.child_by_field_name("right").map(|value| value.id()) != Some(node.id()) {
+                return None;
+            }
+            Some(parent)
+        }
+        // Elixir: `f = fn x -> ... end`, `@handler = fn ...` and
+        // `state.fn = fn ...`.
+        "binary_operator" => {
+            if parent.child_by_field_name("right").map(|value| value.id()) != Some(node.id()) {
+                return None;
+            }
+            let operator = parent.child_by_field_name("operator")?;
+            if &src[operator.start_byte()..operator.end_byte()] != "=" {
+                return None;
+            }
+            let left = parent.child_by_field_name("left")?;
+            if !matches!(left.kind(), "identifier" | "unary_operator" | "call") {
+                return None;
+            }
+            Some(parent)
+        }
+        // Object properties, class fields, JSX props and table fields:
+        // `handler: (x) => ...`, `f = (x) => ...`, `onClick={() => ...}`,
+        // `fn = function() ...`.
+        "pair" | "field_definition" | "field" => {
+            if parent.child_by_field_name("value").map(|value| value.id()) != Some(node.id()) {
+                return None;
+            }
+            Some(parent)
+        }
+        "jsx_expression" => {
+            if parent.named_child_count() != 1 {
+                return None;
+            }
+            let attribute = parent.parent()?;
+            if attribute.kind() != "jsx_attribute" {
+                return None;
+            }
+            Some(attribute)
+        }
+        // Default parameter values: `cb = () => ...`, `cb=lambda x: x`.
+        "assignment_pattern" => {
+            if parent.child_by_field_name("right").map(|value| value.id()) != Some(node.id()) {
+                return None;
+            }
+            Some(parent)
+        }
+        "default_parameter" => {
+            if parent.child_by_field_name("value").map(|value| value.id()) != Some(node.id()) {
+                return None;
+            }
+            Some(parent)
+        }
+        // Kotlin keeps a default lambda as the last child of the parameter
+        // list: `fun f(cb: () -> Unit = { ... })`, Swift keeps it on the
+        // declaration itself: `func f(cb: () -> Void = { ... })`.
+        "function_value_parameters" => {
+            if last_named_child(&parent).map(|child| child.id()) != Some(node.id()) {
+                return None;
+            }
+            Some(parent)
+        }
+        "function_declaration" => {
+            if parent
+                .child_by_field_name("default_value")
+                .map(|value| value.id())
+                != Some(node.id())
+            {
+                return None;
+            }
+            Some(parent)
+        }
+        // Go: a keyed element of a composite literal, `"a": func() { ... }`.
+        // The grammar wraps the value in a `literal_element`, so the key is
+        // one level up.
+        "literal_element" => {
+            let outer = parent.parent()?;
+            if outer.kind() == "keyed_element" {
+                Some(outer)
+            } else {
+                Some(parent)
+            }
+        }
+        // Lua and Go wrap the value in an `expression_list`.
+        "expression_list" => {
+            if parent.named_child_count() != 1 {
+                return None;
+            }
+            let outer = parent.parent()?;
+            match outer.kind() {
+                // Lua: `local f = function() ... end`, `f = function() ...`.
+                "assignment_statement" => {
+                    let mut cursor = outer.walk();
+                    let targets = outer
+                        .children(&mut cursor)
+                        .find(|child| child.kind() == "variable_list")?;
+                    if targets.named_child_count() != 1 {
+                        return None;
+                    }
+                    Some(
+                        outer
+                            .parent()
+                            .filter(|parent| parent.kind() == "variable_declaration")
+                            .unwrap_or(outer),
+                    )
+                }
+                // Go: `f := func() ...`.
+                "short_var_declaration" => {
+                    if outer.child_by_field_name("right").map(|value| value.id())
+                        != Some(parent.id())
+                    {
+                        return None;
+                    }
+                    if outer
+                        .child_by_field_name("left")
+                        .map(|left| left.named_child_count())
+                        != Some(1)
+                    {
+                        return None;
+                    }
+                    Some(outer)
+                }
+                // Go: `var f = func() ...` and `var (f = func() ...)`.
+                "var_spec" => {
+                    if outer.child_by_field_name("value").map(|value| value.id())
+                        != Some(parent.id())
+                    {
+                        return None;
+                    }
+                    let declaration = outer.parent()?;
+                    match declaration.kind() {
+                        // `var (f = func() ...)` keeps the spec, which is
+                        // the line that names the function.
+                        "var_spec_list" => Some(outer),
+                        "var_declaration"
+                            if count_named_children(&declaration, "var_spec") == 1 =>
+                        {
+                            Some(declaration)
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        }
+        // Rust: `let f = |x| ...`.
+        "let_declaration" => {
+            if parent.child_by_field_name("value").map(|value| value.id()) != Some(node.id()) {
+                return None;
+            }
+            match parent.child_by_field_name("pattern")?.kind() {
+                "identifier" | "mut_pattern" => Some(parent),
+                _ => None,
+            }
+        }
+        // C++: `auto f = [](int x) ...`.
+        "init_declarator" => {
+            if parent.child_by_field_name("value").map(|value| value.id()) != Some(node.id()) {
+                return None;
+            }
+            let declaration = parent.parent()?;
+            if declaration.kind() != "declaration"
+                || count_named_children(&declaration, "init_declarator") != 1
+            {
+                return None;
+            }
+            Some(declaration)
+        }
+        // Kotlin: `val f = { x -> ... }` and Swift: `let f = { (x) in ... }`.
+        "property_declaration" => {
+            match parent.child_by_field_name("value") {
+                Some(value) => {
+                    if value.id() != node.id() {
+                        return None;
+                    }
+                }
+                None => {
+                    if count_named_children(&parent, "variable_declaration") != 1
+                        || last_named_child(&parent).map(|child| child.id()) != Some(node.id())
+                    {
+                        return None;
+                    }
+                }
+            }
+            Some(parent)
+        }
+        _ => None,
+    }
+}
+
 /// The container a declaration defines, when the grammar keeps the name and the
 /// container in one node, as in Zig's `const X = struct { ... }`.
 fn container_declaration<'tree>(
@@ -243,14 +500,16 @@ fn find_context_from_cursor(
     // entire function, which then often is not the same on the left and
     // right sides).
     let container = container_declaration(&node);
+    let prefix = naming_declaration(src, &node);
     // An anonymous function is a context only when it carries its own name;
     // otherwise the enclosing definition, or the language name, is shown.
-    let named_anonymous = node.child_by_field_name("name").is_some()
+    let named_anonymous = prefix.is_some()
+        || node.child_by_field_name("name").is_some()
         || node.child_by_field_name("declarator").is_some();
     let eligible = if is_anonymous_function_node(node.kind()) && !named_anonymous {
         false
     } else {
-        is_context_node(node.kind()) || container.is_some()
+        is_context_node(node.kind()) || container.is_some() || prefix.is_some()
     };
     let mut context = None;
     if eligible {
@@ -260,8 +519,24 @@ fn find_context_from_cursor(
         let body = node
             .child_by_field_name("body")
             .or_else(|| node.child_by_field_name("declarations"))
+            .or_else(|| {
+                // Elixir hides an anonymous function's body in its clause.
+                if node.kind() != "anonymous_function" {
+                    return None;
+                }
+                let mut cursor = node.walk();
+                let clause = node
+                    .named_children(&mut cursor)
+                    .filter(|child| child.kind() == "stab_clause")
+                    .find(|clause| {
+                        context_point > clause.start_position()
+                            && context_point <= clause.end_position()
+                    });
+                clause.and_then(|clause| clause.child_by_field_name("right"))
+            })
             .or(container);
         let body_id = body.map(|body| body.id());
+        let body_start = body.map(|body| body.start_byte());
         let mut possible_new_context = String::new();
         cursor.goto_first_child();
         let mut last_token_end = tree_sitter::Point {
@@ -278,14 +553,48 @@ fn find_context_from_cursor(
             if is_body {
                 seen_body = true;
             } else if !seen_body && !is_ignored_node(child.kind()) {
-                append_signature_child(&mut possible_new_context, src, &child, &mut last_token_end);
+                let nested_body = body_start.filter(|body_start| {
+                    child.start_byte() < *body_start && *body_start <= child.end_byte()
+                });
+                match nested_body {
+                    Some(body_start) => {
+                        // Add a space between tokens, unless they were
+                        // already adjacent in the file.
+                        if !possible_new_context.is_empty()
+                            && (child.start_position().row != last_token_end.row
+                                || child.start_position().column != last_token_end.column)
+                        {
+                            possible_new_context += " ";
+                        }
+                        // The body sits inside this child: take its prefix.
+                        possible_new_context += &src[child.start_byte()..body_start];
+                        seen_body = true;
+                    }
+                    None => {
+                        append_signature_child(
+                            &mut possible_new_context,
+                            src,
+                            &child,
+                            &mut last_token_end,
+                        );
+                    }
+                }
             }
             if !cursor.goto_next_sibling() {
                 break;
             }
         }
         cursor.goto_parent();
-        if seen_body && !possible_new_context.is_empty() {
+        if seen_body && (!possible_new_context.is_empty() || prefix.is_some()) {
+            // An anonymous function keeps the declaration that names it, so
+            // that `local fn = function()` is the context rather than the
+            // bare `function()`. A parameterless lambda has no tokens of
+            // its own before the body, so the prefix is the whole context:
+            // `cb: () -> Unit =` for a Kotlin default.
+            if let Some(prefix) = prefix {
+                let prefix = &src[prefix.start_byte()..node.start_byte()];
+                possible_new_context = format!("{prefix}{possible_new_context}");
+            }
             // Squeeze whitespace, including newlines, into single
             // spaces.
             possible_new_context = possible_new_context
@@ -513,8 +822,10 @@ int main(int argc, char **argv) {
         let tree = tsp::to_tree(src, &tsp::from_language(Language::JavaScript));
         let inside_point = tree_sitter::Point { row: 1, column: 0 };
 
-        // The arrow is anonymous, so it is not a context on its own.
-        assert_eq!(find_context(src, Some(&tree), inside_point), None);
+        assert_eq!(
+            find_context(src, Some(&tree), inside_point),
+            Some("const bar = (x) =>".to_string())
+        );
     }
 
     #[test]
@@ -703,5 +1014,369 @@ int main(int argc, char **argv) {
             for_hunk("x", "y", None, None, Some(0.into()), Some(0.into())),
             None
         );
+    }
+
+    fn context_at(src: &str, language: Language, row: usize) -> Option<String> {
+        let tree = tsp::to_tree(src, &tsp::from_language(language));
+        find_context(src, Some(&tree), tree_sitter::Point { row, column: 0 })
+    }
+
+    #[test]
+    fn test_find_context_lua_assigned_function() {
+        let src = "local fn = function(x)\n  return x\nend\n";
+        assert_eq!(
+            context_at(src, Language::Lua, 1),
+            Some("local fn = function(x)".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_lua_assigned_function_global() {
+        let src = "fn = function(x)\n  return x\nend\n";
+        assert_eq!(
+            context_at(src, Language::Lua, 1),
+            Some("fn = function(x)".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_lua_assigned_function_field() {
+        let src = "t.fn = function(x)\n  return x\nend\n";
+        assert_eq!(
+            context_at(src, Language::Lua, 1),
+            Some("t.fn = function(x)".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_lua_assigned_function_skips_multi_value() {
+        let src = "local a, fn = 1, function(x)\n  return x\nend\n";
+        assert_eq!(context_at(src, Language::Lua, 1), None);
+    }
+
+    #[test]
+    fn test_find_context_js_assigned_function_expression() {
+        let src = "const fn = function(x) {\n  return x;\n};\n";
+        assert_eq!(
+            context_at(src, Language::JavaScript, 1),
+            Some("const fn = function(x)".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_typescript_assigned_function() {
+        let src = "const fn: (x: number) => number = (x) => {\n  return x;\n};\n";
+        assert_eq!(
+            context_at(src, Language::TypeScript, 1),
+            Some("const fn: (x: number) => number = (x) =>".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_js_assigned_function_assignment() {
+        let src = "fn = (x) => {\n  return x;\n};\n";
+        assert_eq!(
+            context_at(src, Language::JavaScript, 1),
+            Some("fn = (x) =>".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_js_assigned_function_skips_multi_declarator() {
+        let src = "const a = 1, fn = (x) => {\n  return x;\n};\n";
+        assert_eq!(context_at(src, Language::JavaScript, 1), None);
+    }
+
+    #[test]
+    fn test_find_context_go_assigned_function_short_declaration() {
+        let src =
+            "package main\n\nfunc main() {\n\tfn := func(x int) int {\n\t\treturn x\n\t}\n}\n";
+        assert_eq!(
+            context_at(src, Language::Go, 4),
+            Some("fn := func(x int) int".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_go_assigned_function_var_declaration() {
+        let src = "package main\n\nvar fn = func(x int) int {\n\treturn x\n}\n";
+        assert_eq!(
+            context_at(src, Language::Go, 3),
+            Some("var fn = func(x int) int".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_go_assigned_function_grouped_var_declaration() {
+        let src = "package main\n\nvar (\n\tfn = func(x int) int {\n\t\treturn x\n\t}\n)\n";
+        assert_eq!(
+            context_at(src, Language::Go, 4),
+            Some("fn = func(x int) int".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_go_assigned_function_skips_multi_value() {
+        let src =
+            "package main\n\nfunc main() {\n\ta, fn := 1, func() int {\n\t\treturn 1\n\t}\n\t_, _ = a, fn\n}\n";
+        assert_eq!(
+            context_at(src, Language::Go, 4),
+            Some("func main()".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_rust_assigned_closure() {
+        let src = "fn main() {\n    let fn_ = |x: i32| {\n        x\n    };\n}\n";
+        assert_eq!(
+            context_at(src, Language::Rust, 2),
+            Some("let fn_ = |x: i32|".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_rust_assigned_mutable_closure() {
+        let src = "fn main() {\n    let mut f = |x: i32| {\n        x\n    };\n}\n";
+        assert_eq!(
+            context_at(src, Language::Rust, 2),
+            Some("let mut f = |x: i32|".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_rust_bare_closure_keeps_outer_function() {
+        let src =
+            "fn main() {\n    let v = vec![1];\n    v.iter().map(|x| {\n        x\n    });\n}\n";
+        assert_eq!(
+            context_at(src, Language::Rust, 3),
+            Some("fn main()".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_python_assigned_lambda() {
+        let src = "fn = lambda x: (\n    x\n)\n";
+        assert_eq!(
+            context_at(src, Language::Python, 1),
+            Some("fn = lambda x:".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_ruby_assigned_lambda() {
+        let src = "fn = ->(x) {\n  x\n}\n";
+        assert_eq!(
+            context_at(src, Language::Ruby, 1),
+            Some("fn = ->(x)".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_csharp_assigned_lambda() {
+        let src = "class C {\n    void M() {\n        Func<int, int> fn = (x) => {\n            return x;\n        };\n    }\n}\n";
+        assert_eq!(
+            context_at(src, Language::CSharp, 3),
+            Some("Func<int, int> fn = (x) =>".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_cpp_assigned_lambda() {
+        let src = "int main() {\n    auto fn = [](int x) {\n        return x;\n    };\n}\n";
+        assert_eq!(
+            context_at(src, Language::CPlusPlus, 2),
+            Some("auto fn = [](int x)".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_java_assigned_lambda() {
+        let src = "class C {\n    void m() {\n        java.util.function.IntUnaryOperator fn = x -> {\n            return x;\n        };\n    }\n}\n";
+        assert_eq!(
+            context_at(src, Language::Java, 3),
+            Some("java.util.function.IntUnaryOperator fn = x ->".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_kotlin_assigned_lambda() {
+        let src = "fun main() {\n    val fn = { x: Int ->\n        x\n    }\n}\n";
+        assert_eq!(
+            context_at(src, Language::Kotlin, 2),
+            Some("val fn = { x: Int ->".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_swift_assigned_lambda() {
+        let src = "let fn = { (x: Int) -> Int in\n    x\n}\n";
+        assert_eq!(
+            context_at(src, Language::Swift, 1),
+            Some("let fn = { (x: Int) -> Int in".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_php_assigned_function() {
+        let src = "<?php\n$fn = function ($x) {\n    return $x;\n};\n";
+        assert_eq!(
+            context_at(src, Language::Php, 2),
+            Some("$fn = function ($x)".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_bare_anonymous_functions_keep_enclosing_context() {
+        let cases = [
+            (
+                "function outer() {\n  return (x) => {\n    return x;\n  };\n}\n",
+                Language::JavaScript,
+                2,
+                Some("function outer()"),
+            ),
+            (
+                "function outer() {\n  return cond ? (x) => {\n    return x;\n  } : null;\n}\n",
+                Language::JavaScript,
+                2,
+                Some("function outer()"),
+            ),
+            (
+                "local t = { fn = function(x)\n  return x\nend }\n",
+                Language::Lua,
+                1,
+                Some("fn = function(x)"),
+            ),
+            (
+                "const obj = { handler: (x) => {\n  return x;\n} };\n",
+                Language::JavaScript,
+                1,
+                Some("handler: (x) =>"),
+            ),
+            (
+                "class C {\n  f = (x) => {\n    return x;\n  };\n}\n",
+                Language::JavaScript,
+                2,
+                Some("f = (x) =>"),
+            ),
+            (
+                "const C = () => <div onClick={() => {\n  return 1;\n}} />;\n",
+                Language::JavascriptJsx,
+                1,
+                Some("onClick={() =>"),
+            ),
+            (
+                "function outer() {\n  (function(x) {\n    return x;\n  })(1);\n}\n",
+                Language::JavaScript,
+                2,
+                Some("function outer()"),
+            ),
+            (
+                "((x) => {\n  return x;\n});\n",
+                Language::JavaScript,
+                1,
+                None,
+            ),
+        ];
+        for (src, language, row, expected) in cases {
+            assert_eq!(
+                context_at(src, language, row),
+                expected.map(|value| value.to_string()),
+                "{language:?}: {src}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_find_context_anonymous_function_default_parameter() {
+        let cases = [
+            (
+                "function outer(cb = () => {\n  return 1;\n}) {}\n",
+                Language::JavaScript,
+                1,
+                "cb = () =>",
+            ),
+            (
+                "def f(cb = lambda x: (\n    x\n)):\n    pass\n",
+                Language::Python,
+                1,
+                "cb = lambda x:",
+            ),
+            (
+                "fun register(cb: () -> Unit = {\n    a()\n    b()\n}) {\n    cb()\n}\n",
+                Language::Kotlin,
+                2,
+                "(cb: () -> Unit = {",
+            ),
+            (
+                "func register(cb: () -> Void = {\n    a()\n}) {\n    cb()\n}\n",
+                Language::Swift,
+                2,
+                "func register(cb: () -> Void = {",
+            ),
+        ];
+        for (src, language, row, expected) in cases {
+            assert_eq!(
+                context_at(src, language, row),
+                Some(expected.to_string()),
+                "{language:?}: {src}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_find_context_elixir_binding_left_side() {
+        let cases = [
+            (
+                "defmodule M do\n  @handler = fn x ->\n    a()\n    x\n  end\nend\n",
+                Language::Elixir,
+                3,
+                "@handler = fn x ->",
+            ),
+            (
+                "def init(state) do\n  state.handler = fn x ->\n    a()\n    x\n  end\nend\n",
+                Language::Elixir,
+                3,
+                "state.handler = fn x ->",
+            ),
+            (
+                "defmodule M do\n  f = fn\n    x ->\n      a()\n      x\n    y -> y\n  end\nend\n",
+                Language::Elixir,
+                4,
+                "f = fn x ->",
+            ),
+        ];
+        for (src, language, row, expected) in cases {
+            assert_eq!(
+                context_at(src, language, row),
+                Some(expected.to_string()),
+                "{language:?}: {src}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_find_context_go_keyed_element() {
+        let src = "var fns = map[string]func(){\n\t\"a\": func() {\n\t\ta()\n\t\tb()\n\t},\n}\n";
+        assert_eq!(
+            context_at(src, Language::Go, 3),
+            Some("\"a\": func()".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_trailing_blocks() {
+        let cases = [(
+            "f = fn x ->\n  x\nend\n",
+            Language::Elixir,
+            1,
+            "f = fn x ->",
+        )];
+        for (src, language, row, expected) in cases {
+            assert_eq!(
+                context_at(src, language, row),
+                Some(expected.to_string()),
+                "{language:?}: {src}"
+            );
+        }
     }
 }
