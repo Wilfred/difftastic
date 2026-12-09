@@ -510,8 +510,16 @@ fn call_argument<'tree>(node: &tree_sitter::Node<'tree>) -> Option<tree_sitter::
         return Some(parent);
     }
     // Objective-C's block literal sits directly in the message expression,
-    // `[obj bar:^{ ... }]`.
+    // `[obj bar:^{ ... }]`. A lambda in the call's `function` field is the
+    // callee, not an argument: an IIFE keeps the enclosing context.
     if is_call_node(parent.kind()) {
+        if parent
+            .child_by_field_name("function")
+            .map(|function| function.id())
+            == Some(node.id())
+        {
+            return None;
+        }
         return (anonymous_argument_count(&parent) == 1).then_some(parent);
     }
     // Swift's trailing closure sits directly in the call suffix.
@@ -575,6 +583,295 @@ fn call_argument<'tree>(node: &tree_sitter::Node<'tree>) -> Option<tree_sitter::
         return None;
     }
     Some(call)
+}
+
+/// The single named child of a node.
+fn single_named_child<'tree>(node: &tree_sitter::Node<'tree>) -> Option<tree_sitter::Node<'tree>> {
+    if node.named_child_count() != 1 {
+        return None;
+    }
+    let mut cursor = node.walk();
+    let child = node.named_children(&mut cursor).next();
+    child
+}
+
+/// The declaration and the initializer of a variable declaration, when the
+/// grammar keeps the name and the initializer in one node. A declaration
+/// with several declarators names the declarator whose initializer holds
+/// the point, as the declarator alone drops the type the declaration
+/// shares; a single declarator keeps the whole declaration. An initializer
+/// that is an anonymous function is no match: the declaration or the call
+/// that receives it names the function.
+fn initializer_declaration<'tree>(
+    src: &str,
+    node: &tree_sitter::Node<'tree>,
+    context_point: tree_sitter::Point,
+) -> Option<(tree_sitter::Node<'tree>, tree_sitter::Node<'tree>)> {
+    match node.kind() {
+        // C and C++.
+        "declaration" => {
+            if count_named_children(node, "init_declarator") == 1 {
+                let mut cursor = node.walk();
+                let declarator = node
+                    .named_children(&mut cursor)
+                    .find(|child| child.kind() == "init_declarator")?;
+                Some((*node, declarator.child_by_field_name("value")?))
+            } else {
+                let declarator = declarator_at_point(node, "init_declarator", context_point)?;
+                Some((declarator, declarator.child_by_field_name("value")?))
+            }
+        }
+        // JavaScript and TypeScript, C#, and Lua's `local`/`global`.
+        "lexical_declaration" | "variable_declaration" => {
+            let declarators = count_named_children(node, "variable_declarator");
+            let assignments = count_named_children(node, "assignment_statement");
+            if declarators == 1 && assignments == 0 {
+                let mut cursor = node.walk();
+                let declarator = node
+                    .named_children(&mut cursor)
+                    .find(|child| child.kind() == "variable_declarator")?;
+                Some((*node, declarator_value(&declarator)?))
+            } else if declarators > 1 && assignments == 0 {
+                let declarator = declarator_at_point(node, "variable_declarator", context_point)?;
+                Some((declarator, declarator_value(&declarator)?))
+            } else if assignments == 1 {
+                let mut cursor = node.walk();
+                let assignment = node
+                    .named_children(&mut cursor)
+                    .find(|child| child.kind() == "assignment_statement")?;
+                Some((*node, assignment_value(&assignment)?))
+            } else {
+                // Zig keeps the name and the value as direct children:
+                // `const x = ...`.
+                let mut cursor = node.walk();
+                let first = node.named_children(&mut cursor).next()?;
+                if first.kind() != "identifier" {
+                    return None;
+                }
+                Some((*node, last_named_child(node)?))
+            }
+        }
+        // Lua's and Go's plain assignments.
+        "assignment_statement" => {
+            if node.parent().map(|parent| parent.kind()) == Some("variable_declaration") {
+                // The enclosing `local`/`global` declaration carries the name.
+                return None;
+            }
+            // Go spells the sides as fields; Lua keeps two expression lists.
+            if let (Some(left), Some(right)) = (
+                node.child_by_field_name("left"),
+                node.child_by_field_name("right"),
+            ) {
+                if left.named_child_count() != 1 {
+                    return None;
+                }
+                return Some((*node, single_named_child(&right)?));
+            }
+            Some((*node, assignment_value(node)?))
+        }
+        // JavaScript, PHP, Python and Ruby. Kotlin and Swift name no sides:
+        // Swift spells the value as the `result` field, Kotlin keeps it as
+        // the last named child.
+        "assignment_expression" | "assignment" => {
+            if let Some(right) = node.child_by_field_name("right") {
+                return Some((*node, right));
+            }
+            if let Some(result) = node.child_by_field_name("result") {
+                return Some((*node, result));
+            }
+            Some((*node, last_named_child(node)?))
+        }
+        // Go. A grouped declaration names the spec whose value holds the
+        // point; a single spec keeps the `var` keyword in the signature.
+        "var_declaration" => {
+            let mut cursor = node.walk();
+            let list = node
+                .children(&mut cursor)
+                .find(|child| child.kind() == "var_spec_list");
+            if let Some(list) = list {
+                let mut list_cursor = list.walk();
+                let found = list.named_children(&mut list_cursor).find_map(|spec| {
+                    go_spec_value_at(&spec, context_point).map(|value| (spec, value))
+                });
+                found
+            } else if count_named_children(node, "var_spec") == 1 {
+                let mut cursor = node.walk();
+                let spec = node
+                    .named_children(&mut cursor)
+                    .find(|child| child.kind() == "var_spec")?;
+                Some((
+                    *node,
+                    single_named_child(&spec.child_by_field_name("value")?)?,
+                ))
+            } else {
+                None
+            }
+        }
+        "short_var_declaration" => {
+            let left = node.child_by_field_name("left")?;
+            if left.named_child_count() != 1 {
+                return None;
+            }
+            let right = node.child_by_field_name("right")?;
+            Some((*node, single_named_child(&right)?))
+        }
+        // Rust.
+        "let_declaration" | "static_item" | "const_item" => {
+            Some((*node, node.child_by_field_name("value")?))
+        }
+        // Java and C++.
+        "local_variable_declaration" | "field_declaration" => {
+            if count_named_children(node, "variable_declarator") == 1 {
+                let mut cursor = node.walk();
+                let declarator = node
+                    .named_children(&mut cursor)
+                    .find(|child| child.kind() == "variable_declarator")?;
+                return Some((*node, declarator.child_by_field_name("value")?));
+            }
+            if count_named_children(node, "variable_declarator") > 1 {
+                let declarator = declarator_at_point(node, "variable_declarator", context_point)?;
+                return Some((declarator, declarator.child_by_field_name("value")?));
+            }
+            // C++ keeps a field initializer in the `default_value` field:
+            // `int x = [] { ... }();`.
+            Some((*node, node.child_by_field_name("default_value")?))
+        }
+        // Kotlin and Swift.
+        "property_declaration" => {
+            if let Some(value) = node.child_by_field_name("value") {
+                return Some((*node, value));
+            }
+            // Kotlin keeps the value as the last named child; a declaration
+            // without an initializer ends with the name instead.
+            let value = last_named_child(node)?;
+            if value.kind() == "variable_declaration" {
+                return None;
+            }
+            Some((*node, value))
+        }
+        // Scala: `val r = ...`.
+        "val_definition" => Some((*node, node.child_by_field_name("value")?)),
+        // OCaml: `let f = ...`; the grammar keeps the `let` keyword beside
+        // the binding, so the declaration is the definition that wraps it.
+        "let_binding" => {
+            let definition = node.parent()?;
+            if definition.kind() != "value_definition" {
+                return None;
+            }
+            Some((definition, node.child_by_field_name("body")?))
+        }
+        // Haskell: `xs = ...`.
+        "bind" => {
+            let matched = node.child_by_field_name("match")?;
+            Some((*node, matched.child_by_field_name("expression")?))
+        }
+        // JavaScript and TypeScript class fields: `f = [...]`.
+        "field_definition" | "public_field_definition" => {
+            let value = node.child_by_field_name("value")?;
+            (!is_anonymous_function_node(value.kind())).then_some((*node, value))
+        }
+        // Elixir: `x = [...]`; the operator text decides, and the left side
+        // is a plain binding. A function value is named by the binding that
+        // holds it instead.
+        "binary_operator" => {
+            let operator = node.child_by_field_name("operator")?;
+            if &src[operator.start_byte()..operator.end_byte()] != "=" {
+                return None;
+            }
+            if node.child_by_field_name("left")?.kind() != "identifier" {
+                return None;
+            }
+            let value = node.child_by_field_name("right")?;
+            (!is_anonymous_function_node(value.kind())).then_some((*node, value))
+        }
+        _ => None,
+    }
+}
+
+/// The initializer of a declarator: the grammars name it with a `value`
+/// field, C# keeps it as the last named child of the declarator.
+fn declarator_value<'tree>(
+    declarator: &tree_sitter::Node<'tree>,
+) -> Option<tree_sitter::Node<'tree>> {
+    declarator.child_by_field_name("value").or_else(|| {
+        (declarator.named_child_count() >= 2)
+            .then(|| last_named_child(declarator))
+            .flatten()
+    })
+}
+
+/// The declarator of the given kind whose initializer holds the point, for
+/// a declaration with several declarators: `int a = 1, b[] = {...}` names
+/// `b[]`. A declarator without a value, or with an anonymous function for
+/// one, is no match.
+fn declarator_at_point<'tree>(
+    node: &tree_sitter::Node<'tree>,
+    kind: &str,
+    context_point: tree_sitter::Point,
+) -> Option<tree_sitter::Node<'tree>> {
+    let mut cursor = node.walk();
+    let found = node
+        .named_children(&mut cursor)
+        .filter(|child| child.kind() == kind)
+        .find(|declarator| {
+            declarator
+                .child_by_field_name("value")
+                .is_some_and(|value| {
+                    !is_anonymous_function_node(value.kind())
+                        && context_point > value.start_position()
+                        && context_point <= value.end_position()
+                })
+        });
+    found
+}
+
+/// The single value of a Go `var` spec, when it is not an anonymous
+/// function and holds the point.
+fn go_spec_value_at<'tree>(
+    spec: &tree_sitter::Node<'tree>,
+    context_point: tree_sitter::Point,
+) -> Option<tree_sitter::Node<'tree>> {
+    let value = single_named_child(&spec.child_by_field_name("value")?)?;
+    (!is_anonymous_function_node(value.kind())
+        && context_point > value.start_position()
+        && context_point <= value.end_position())
+    .then_some(value)
+}
+
+fn assignment_value<'tree>(
+    assignment: &tree_sitter::Node<'tree>,
+) -> Option<tree_sitter::Node<'tree>> {
+    let mut cursor = assignment.walk();
+    let values = assignment
+        .named_children(&mut cursor)
+        .find(|child| child.kind() == "expression_list")?;
+    single_named_child(&values)
+}
+
+/// The signature of a variable declaration whose initializer contains the
+/// point: the declaration up to the initializer, with the assignment operator
+/// removed. The initializer is the body of such a context, so a hunk inside a
+/// table shows the variable it defines.
+fn variable_context(
+    src: &str,
+    node: &tree_sitter::Node,
+    context_point: tree_sitter::Point,
+) -> Option<String> {
+    let (declaration, value) = initializer_declaration(src, node, context_point)?;
+    if context_point <= value.start_position() || context_point > value.end_position() {
+        return None;
+    }
+    let text = &src[declaration.start_byte()..value.start_byte()];
+    let mut signature = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    while signature.ends_with('=') || signature.ends_with(':') {
+        signature.pop();
+        signature = signature.trim_end().to_string();
+    }
+    if signature.is_empty() {
+        None
+    } else {
+        Some(signature)
+    }
 }
 
 /// The call a `do` block belongs to, as a context: the signature runs from
@@ -654,6 +951,7 @@ fn find_context_from_cursor(
     // right sides).
     let container = container_declaration(&node);
     let prefix = naming_declaration(src, &node).or_else(|| call_argument(&node));
+    let variable = variable_context(src, &node, context_point);
     let block = do_block_context(src, &node);
     // An anonymous function is a context only when it carries its own name;
     // otherwise the enclosing definition, or the language name, is shown.
@@ -666,7 +964,9 @@ fn find_context_from_cursor(
         is_context_node(node.kind()) || container.is_some() || prefix.is_some()
     };
     let mut context = None;
-    if let Some(block) = block {
+    if let Some(variable) = variable {
+        context = Some(variable);
+    } else if let Some(block) = block {
         context = Some(block);
     } else if eligible {
         // The grammars name the body with a `body` field; Haskell's class uses
@@ -1164,6 +1464,222 @@ int main(int argc, char **argv) {
     }
 
     #[test]
+    fn test_find_context_variable_initializers() {
+        let cases = [
+            (
+                "const char *const names[] = {\n\t[A] = \"a\",\n};\n",
+                Language::C,
+                1,
+                "const char *const names[]",
+            ),
+            (
+                "int f(void) {\n\tint values[] = {\n\t\t1,\n\t};\n\treturn 0;\n}\n",
+                Language::C,
+                2,
+                "int values[]",
+            ),
+            (
+                "const values = {\n  a: 1,\n};\n",
+                Language::JavaScript,
+                1,
+                "const values",
+            ),
+            (
+                "const values: number[] = [\n  1,\n];\n",
+                Language::TypeScript,
+                1,
+                "const values: number[]",
+            ),
+            ("local t = {\n  a = 1,\n}\n", Language::Lua, 1, "local t"),
+            ("t = {\n  a = 1,\n}\n", Language::Lua, 1, "t"),
+            (
+                "package main\n\nvar values = map[string]int{\n\t\"a\": 1,\n}\n",
+                Language::Go,
+                3,
+                "var values",
+            ),
+            (
+                "package main\n\nfunc main() {\n\tvalues := []int{\n\t\t1,\n\t}\n\t_ = values\n}\n",
+                Language::Go,
+                4,
+                "values",
+            ),
+            (
+                "values = {\n    \"a\": 1,\n}\n",
+                Language::Python,
+                1,
+                "values",
+            ),
+            ("values = {\n  a: 1,\n}\n", Language::Ruby, 1, "values"),
+            (
+                "static VALUES: [i32; 1] = [\n    1,\n];\n",
+                Language::Rust,
+                1,
+                "static VALUES: [i32; 1]",
+            ),
+            (
+                "fn main() {\n    let values = [\n        1,\n    ];\n}\n",
+                Language::Rust,
+                2,
+                "let values",
+            ),
+            (
+                "class C {\n    void M() {\n        var values = new[] {\n            1,\n        };\n    }\n}\n",
+                Language::CSharp,
+                3,
+                "var values",
+            ),
+            (
+                "class C {\n    void m() {\n        int[] values = {\n            1,\n        };\n    }\n}\n",
+                Language::Java,
+                3,
+                "int[] values",
+            ),
+            (
+                "<?php\n$values = [\n    1,\n];\n",
+                Language::Php,
+                2,
+                "$values",
+            ),
+            (
+                "fun main() {\n    val values = listOf(\n        1,\n    )\n}\n",
+                Language::Kotlin,
+                2,
+                "val values",
+            ),
+            ("let values = [\n    1,\n]\n", Language::Swift, 1, "let values"),
+        ];
+        for (src, language, row, expected) in cases {
+            assert_eq!(
+                context_at(src, language, row),
+                Some(expected.to_string()),
+                "{language:?}: {src}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_find_context_variable_initializer_on_declaration_line() {
+        let src = "const int values[] = {\n\t1,\n};\n";
+        assert_eq!(context_at(src, Language::C, 0), None);
+    }
+
+    #[test]
+    fn test_find_context_variable_initializers_more_shapes() {
+        let cases = [
+            // C++: an in-class field initializer shows the field.
+            (
+                "class C {\n  int x = [] {\n    a();\n    return 1;\n  }();\n};\n",
+                Language::CPlusPlus,
+                3,
+                "int x",
+            ),
+            // Zig: a local binding shows the name.
+            (
+                "pub fn f() void {\n    const x = [_]i32{\n        1,\n        2,\n    };\n}\n",
+                Language::Zig,
+                3,
+                "const x",
+            ),
+            // Scala: a value definition shows the name.
+            ("val r = List(\n  1,\n  2\n)\n", Language::Scala, 2, "val r"),
+            // Haskell: a binding shows the name.
+            (
+                "module M where\nxs = [\n  1,\n  2\n]\n",
+                Language::Haskell,
+                3,
+                "xs",
+            ),
+            // OCaml: a binding shows the name.
+            ("let f = fun x ->\n  x + 1\n", Language::OCaml, 1, "let f"),
+            // Kotlin and Swift: a plain assignment shows the target.
+            (
+                "fun f() {\n    var x = 0\n    x = listOf(\n        1,\n        2,\n    )\n}\n",
+                Language::Kotlin,
+                4,
+                "x",
+            ),
+            (
+                "func f() {\n    var x = 0\n    x = [\n        1,\n        2\n    ]\n}\n",
+                Language::Swift,
+                4,
+                "x",
+            ),
+        ];
+        for (src, language, row, expected) in cases {
+            assert_eq!(
+                context_at(src, language, row),
+                Some(expected.to_string()),
+                "{language:?}: {src}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_find_context_class_field_values() {
+        let cases = [
+            (
+                "class C {\n  f = [\n    1,\n    2,\n  ];\n}\n",
+                Language::JavaScript,
+                2,
+                "f",
+            ),
+            (
+                "class C {\n  f = [\n    1,\n    2,\n  ];\n}\n",
+                Language::TypeScript,
+                2,
+                "f",
+            ),
+            // A function initializer keeps the declaration that names it.
+            (
+                "class C {\n  f = function() {\n    g();\n  };\n}\n",
+                Language::JavaScript,
+                2,
+                "f = function()",
+            ),
+        ];
+        for (src, language, row, expected) in cases {
+            assert_eq!(
+                context_at(src, language, row),
+                Some(expected.to_string()),
+                "{language:?}: {src}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_find_context_variable_initializers_multi_declarator() {
+        let cases = [
+            // The declarator alone: the type is shared, so it is not part of
+            // the initializer the hunk sits in.
+            ("int a = 1, b[] = {\n\t2,\n};\n", Language::C, 1, "b[]"),
+            (
+                "const a = 1, f = [\n  2,\n];\n",
+                Language::JavaScript,
+                1,
+                "f",
+            ),
+            (
+                "class C {\n  void m() {\n    int a = 1, b[] = {\n      2,\n    };\n  }\n}\n",
+                Language::Java,
+                3,
+                "b[]",
+            ),
+        ];
+        for (src, language, row, expected) in cases {
+            assert_eq!(
+                context_at(src, language, row),
+                Some(expected.to_string()),
+                "{language:?}: {src}"
+            );
+        }
+        // A function initializer keeps the naming rule: with two declarators
+        // the rule refuses, so the language name is kept.
+        let src = "const a = 1, f = () => {\n  g();\n};\n";
+        assert_eq!(context_at(src, Language::JavaScript, 1), None);
+    }
+
+    #[test]
     fn test_find_context_for_hunk_in_struct() {
         let lhs_src = "struct point {\n  int x;\n};\n";
         let rhs_src = "struct point {\n  int x;\n  int y;\n};\n";
@@ -1293,6 +1809,32 @@ int main(int argc, char **argv) {
     }
 
     #[test]
+    fn test_find_context_go_grouped_var_values() {
+        let cases = [
+            (
+                "package main\n\nvar (\n\tt = map[string]int{\n\t\t\"a\": 1,\n\t}\n)\n",
+                4,
+                "t",
+            ),
+            (
+                "package main\n\nvar (\n\ta = 1\n\tt = map[string]int{\n\t\t\"a\": 1,\n\t}\n)\n",
+                5,
+                "t",
+            ),
+            // A spec without a value names nothing.
+            ("package main\n\nvar (\n\tu int\n)\n", 3, ""),
+        ];
+        for (src, row, expected) in cases {
+            let expected = (!expected.is_empty()).then(|| expected.to_string());
+            assert_eq!(
+                context_at(src, Language::Go, row),
+                expected,
+                "row {row}: {src}"
+            );
+        }
+    }
+
+    #[test]
     fn test_find_context_go_assigned_function_skips_multi_value() {
         let src =
             "package main\n\nfunc main() {\n\ta, fn := 1, func() int {\n\t\treturn 1\n\t}\n\t_, _ = a, fn\n}\n";
@@ -1342,7 +1884,7 @@ int main(int argc, char **argv) {
 
     #[test]
     fn test_find_context_rust_unnamed_closure_keeps_outer_function() {
-        let src = "fn main() {\n    let v = (1, || {\n        1\n    });\n}\n";
+        let src = "fn main() {\n    (|| {\n        1\n    });\n}\n";
         assert_eq!(
             context_at(src, Language::Rust, 2),
             Some("fn main()".to_string())
@@ -1593,6 +2135,12 @@ int main(int argc, char **argv) {
                 Some("function outer()"),
             ),
             (
+                "const handlers = [(x) => {\n  return x;\n}];\n",
+                Language::JavaScript,
+                1,
+                Some("const handlers"),
+            ),
+            (
                 "local t = { fn = function(x)\n  return x\nend }\n",
                 Language::Lua,
                 1,
@@ -1707,6 +2255,87 @@ int main(int argc, char **argv) {
                 Language::Elixir,
                 5,
                 "f = fn y ->",
+            ),
+        ];
+        for (src, language, row, expected) in cases {
+            assert_eq!(
+                context_at(src, language, row),
+                Some(expected.to_string()),
+                "{language:?}: {src}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_find_context_elixir_plain_binding() {
+        let cases = [
+            (
+                "header = 1\nx = [\n  1,\n  3\n]\n",
+                Language::Elixir,
+                2,
+                "x",
+            ),
+            // The right side keeps the binding name whatever holds the hunk:
+            // `x = other ++ [...]` reads as one assignment.
+            ("x = other ++ [\n  1,\n]\n", Language::Elixir, 1, "x"),
+        ];
+        for (src, language, row, expected) in cases {
+            assert_eq!(
+                context_at(src, language, row),
+                Some(expected.to_string()),
+                "{language:?}: {src}"
+            );
+        }
+        // The left side is a plain binding: a field or attribute access is
+        // no plain binding, so the enclosing definition is kept, and a
+        // compound assignment is no binding at all.
+        let src = "def init(state) do\n  state.fn = [\n    1,\n  ]\nend\n";
+        assert_eq!(
+            context_at(src, Language::Elixir, 2),
+            Some("def init(state) do".to_string())
+        );
+        let src = "x <- [\n  1,\n]\n";
+        assert_eq!(context_at(src, Language::Elixir, 1), None);
+    }
+
+    #[test]
+    fn test_find_context_plain_assignment() {
+        let cases = [
+            (
+                "int x;\nvoid f(void) {\n    x = foo(\n        1,\n    );\n}\n",
+                Language::C,
+                3,
+                "x",
+            ),
+            (
+                "int x;\nvoid f() {\n    x = foo(\n        1,\n    );\n}\n",
+                Language::CPlusPlus,
+                3,
+                "x",
+            ),
+            (
+                "fn main() {\n    let mut x = 0;\n    x = foo(\n        1,\n    );\n}\n",
+                Language::Rust,
+                3,
+                "x",
+            ),
+            (
+                "class C {\n    int x;\n    void m() {\n        x = foo(\n            1,\n        );\n    }\n}\n",
+                Language::Java,
+                4,
+                "x",
+            ),
+            (
+                "class C {\n    int x;\n    void M() {\n        x = foo(\n            1,\n        );\n    }\n}\n",
+                Language::CSharp,
+                4,
+                "x",
+            ),
+            (
+                "package main\n\nfunc main() {\n\tvar x []int\n\tx = []int{\n\t\t1,\n\t}\n}\n",
+                Language::Go,
+                5,
+                "x",
             ),
         ];
         for (src, language, row, expected) in cases {
