@@ -125,7 +125,7 @@ sample_files/java_1.java sample_files/java_2.java
 f4b15ddf3283e6c14d200efd06c0e85a  -
 
 sample_files/javascript_1.js sample_files/javascript_2.js
-549ed686b3ce0271a38c9087387afdd8  -
+82a0bffc576e1c57fd84c2f967662b85  -
 
 sample_files/javascript_simple_1.js sample_files/javascript_simple_2.js
 1a2fdfb7210a93c80a7ce7c0768920c3  -
@@ -251,7 +251,7 @@ sample_files/slow_1.rs sample_files/slow_2.rs
 8e1abff0e033485117f07f3caaeb05e8  -
 
 sample_files/small_1.js sample_files/small_2.js
-86b1132b6c17fcc2cbec65b1c248baa9  -
+537213b9e82c12f8b3cb5f50c333605e  -
 
 sample_files/sql_1.sql sample_files/sql_2.sql
 ee54ee3f974aa54c8bdfc2b9075824f2  -
