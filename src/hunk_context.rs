@@ -788,6 +788,47 @@ fn variable_context(
     }
 }
 
+/// The constructor or object expression with an anonymous body or object
+/// initializer, as a context: `new Foo() { ... }`, C# `new Foo { ... }` and
+/// Kotlin `object : Foo() { ... }` show what the body implements.
+fn creation_context(
+    src: &str,
+    node: &tree_sitter::Node,
+    context_point: tree_sitter::Point,
+) -> Option<String> {
+    let body = if node.kind() == "object_creation_expression" {
+        node.child_by_field_name("initializer").or_else(|| {
+            let mut cursor = node.walk();
+            let body = node
+                .named_children(&mut cursor)
+                .find(|child| child.kind() == "class_body");
+            body
+        })?
+    } else if node.kind() == "object_literal" {
+        // Kotlin: `object : Foo() { ... }`.
+        let body = node.child_by_field_name("class_body").or_else(|| {
+            let mut cursor = node.walk();
+            let body = node
+                .named_children(&mut cursor)
+                .find(|child| child.kind() == "class_body");
+            body
+        })?;
+        body
+    } else {
+        return None;
+    };
+    if context_point <= body.start_position() || context_point > body.end_position() {
+        return None;
+    }
+    let text = &src[node.start_byte()..body.start_byte()];
+    let signature = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if signature.is_empty() {
+        None
+    } else {
+        Some(signature)
+    }
+}
+
 /// The call a `do` block belongs to, as a context: the signature runs from
 /// the call to the first statement of the block, so `foo do` is shown.
 fn do_block_context(src: &str, node: &tree_sitter::Node) -> Option<String> {
@@ -867,8 +908,10 @@ fn find_context_from_cursor(
     let prefix = naming_declaration(src, &node).or_else(|| call_argument(&node));
     let variable = variable_context(src, &node, context_point);
     let block = do_block_context(src, &node);
-    // An anonymous function is a context only when it carries its own name;
-    // otherwise the enclosing definition, or the language name, is shown.
+    let creation = creation_context(src, &node, context_point);
+    // An anonymous function without a name of its own or a naming prefix is
+    // not a context: a bare `function()` or `() =>` says less than the
+    // enclosing definition, so the enclosing context is kept.
     let named_anonymous = prefix.is_some()
         || node.child_by_field_name("name").is_some()
         || node.child_by_field_name("declarator").is_some();
@@ -882,6 +925,8 @@ fn find_context_from_cursor(
         context = Some(variable);
     } else if let Some(block) = block {
         context = Some(block);
+    } else if let Some(creation) = creation {
+        context = Some(creation);
     } else if eligible {
         // The grammars name the body with a `body` field; Haskell's class uses
         // `declarations`, Zig's container is a child of the declaration that
@@ -2112,6 +2157,37 @@ int main(int argc, char **argv) {
                 Language::Go,
                 5,
                 "x",
+            ),
+        ];
+        for (src, language, row, expected) in cases {
+            assert_eq!(
+                context_at(src, language, row),
+                Some(expected.to_string()),
+                "{language:?}: {src}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_find_context_anonymous_class() {
+        let cases = [
+            (
+                "class C {\n    void m() {\n        new Runnable() {\n            {\n                x();\n            }\n        };\n    }\n}\n",
+                Language::Java,
+                4,
+                "new Runnable()",
+            ),
+            (
+                "class C {\n    void M() {\n        var x = new Foo {\n            A = 1,\n            B = 2,\n        };\n    }\n}\n",
+                Language::CSharp,
+                4,
+                "new Foo",
+            ),
+            (
+                "val x = object : Runnable {\n  override fun run() {\n    a()\n  }\n}\n",
+                Language::Kotlin,
+                1,
+                "object : Runnable",
             ),
         ];
         for (src, language, row, expected) in cases {
