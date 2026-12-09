@@ -63,6 +63,15 @@ fn is_context_node(kind: &str) -> bool {
             | "arrow_function"
             | "function_expression"
             | "func_literal"
+            // Methods and constructors.
+            | "method"
+            | "method_declaration"
+            | "method_definition"
+            | "singleton_method"
+            | "constructor_declaration"
+            | "compact_constructor_declaration"
+            | "init_declaration"
+            | "deinit_declaration"
             // Classes and other type definitions.
             | "class"
             | "class_declaration"
@@ -408,6 +417,97 @@ int main(int argc, char **argv) {
     }
 
     #[test]
+    fn test_find_context_java_method() {
+        let src = "class Foo {\n    int bar(int x) {\n        return x;\n    }\n}\n";
+        let tree = tsp::to_tree(src, &tsp::from_language(Language::Java));
+        let inside_point = tree_sitter::Point { row: 2, column: 0 };
+
+        assert_eq!(
+            find_context(src, Some(&tree), inside_point),
+            Some("int bar(int x)".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_ruby_singleton_method() {
+        let src = "class C\n  def self.foo\n    a()\n  end\nend\n";
+        let tree = tsp::to_tree(src, &tsp::from_language(Language::Ruby));
+        let inside_point = tree_sitter::Point { row: 2, column: 0 };
+
+        assert_eq!(
+            find_context(src, Some(&tree), inside_point),
+            Some("def self.foo".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_java_constructor() {
+        let src = "class C {\n    C(int x) {\n        a();\n    }\n}\n";
+        let tree = tsp::to_tree(src, &tsp::from_language(Language::Java));
+        let inside_point = tree_sitter::Point { row: 2, column: 0 };
+
+        assert_eq!(
+            find_context(src, Some(&tree), inside_point),
+            Some("C(int x)".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_java_compact_constructor() {
+        let src = "record P(int x) {\n    P {\n        a();\n    }\n}\n";
+        let tree = tsp::to_tree(src, &tsp::from_language(Language::Java));
+        let inside_point = tree_sitter::Point { row: 2, column: 0 };
+
+        assert_eq!(
+            find_context(src, Some(&tree), inside_point),
+            Some("P".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_swift_init_and_deinit() {
+        let src =
+            "class C {\n    init() {\n        a()\n    }\n\n    deinit {\n        b()\n    }\n}\n";
+        let tree = tsp::to_tree(src, &tsp::from_language(Language::Swift));
+        let inside_point = tree_sitter::Point { row: 2, column: 0 };
+
+        assert_eq!(
+            find_context(src, Some(&tree), inside_point),
+            Some("init()".to_string())
+        );
+
+        let deinit_point = tree_sitter::Point { row: 7, column: 0 };
+
+        assert_eq!(
+            find_context(src, Some(&tree), deinit_point),
+            Some("deinit".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_csharp_method() {
+        let src = "class C {\n    void M() {\n        a();\n    }\n}\n";
+        let tree = tsp::to_tree(src, &tsp::from_language(Language::CSharp));
+        let inside_point = tree_sitter::Point { row: 2, column: 0 };
+
+        assert_eq!(
+            find_context(src, Some(&tree), inside_point),
+            Some("void M()".to_string())
+        );
+    }
+    #[test]
+    fn test_find_context_js_method() {
+        let src = "class Foo {\n  bar(x) {\n    return x;\n  }\n}\n";
+        let tree = tsp::to_tree(src, &tsp::from_language(Language::JavaScript));
+        let inside_point = tree_sitter::Point { row: 2, column: 0 };
+
+        assert_eq!(
+            find_context(src, Some(&tree), inside_point),
+            Some("bar(x)".to_string())
+        );
+    }
+
+    #[test]
     fn test_find_context_js_arrow() {
         let src = "const bar = (x) => {\n  return x;\n};\n";
         let tree = tsp::to_tree(src, &tsp::from_language(Language::JavaScript));
@@ -415,6 +515,18 @@ int main(int argc, char **argv) {
 
         // The arrow is anonymous, so it is not a context on its own.
         assert_eq!(find_context(src, Some(&tree), inside_point), None);
+    }
+
+    #[test]
+    fn test_find_context_go_method() {
+        let src = "package main\n\nfunc (t *T) Bar(x int) int {\n\treturn x\n}\n";
+        let tree = tsp::to_tree(src, &tsp::from_language(Language::Go));
+        let inside_point = tree_sitter::Point { row: 3, column: 0 };
+
+        assert_eq!(
+            find_context(src, Some(&tree), inside_point),
+            Some("func (t *T) Bar(x int) int".to_string())
+        );
     }
 
     #[test]
