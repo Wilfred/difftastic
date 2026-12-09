@@ -558,10 +558,10 @@ pub(crate) fn header(
         hunk_num,
     );
 
-    // Show the function that contains the hunk instead of the
-    // language name when both sides agree on it. Truncate it to the
-    // display width so that the header fits the terminal, as far as
-    // the path itself allows.
+    // Show the function or type that contains the hunk instead of the
+    // language name when both sides agree on it. Truncate it to the display
+    // width so that the header fits the terminal, as far as the path itself
+    // allows.
     let suffix = match context {
         Some(context) => {
             let tab_width = display_options.tab_width;

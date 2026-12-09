@@ -47,9 +47,9 @@ mod diff;
 mod display;
 mod exit_codes;
 mod files;
-mod function_context;
 mod gitattributes;
 mod hash;
+mod hunk_context;
 mod line_parser;
 mod lines;
 mod options;
@@ -844,7 +844,7 @@ fn diff_file_content(
         display_options.num_context_lines as usize,
     );
     if !matches!(display_options.display_mode, DisplayMode::Json) {
-        add_function_contexts(
+        add_hunk_contexts(
             &mut hunks,
             &lhs_positions,
             &rhs_positions,
@@ -877,9 +877,9 @@ fn diff_file_content(
     }
 }
 
-/// Fill in the function context of each hunk while the parse trees
-/// that produced it are still in scope.
-fn add_function_contexts(
+/// Fill in the context of each hunk while the parse trees that produced it are
+/// still in scope.
+fn add_hunk_contexts(
     hunks: &mut [Hunk],
     lhs_mps: &[MatchedPos],
     rhs_mps: &[MatchedPos],
@@ -902,7 +902,7 @@ fn add_function_contexts(
 
         let (lhs_line, rhs_line) = first_displayed_lines(aligned_lines);
         hunk.context =
-            function_context::for_hunk(lhs_src, rhs_src, lhs_tree, rhs_tree, lhs_line, rhs_line);
+            hunk_context::for_hunk(lhs_src, rhs_src, lhs_tree, rhs_tree, lhs_line, rhs_line);
     }
 }
 

@@ -25,8 +25,8 @@ pub(crate) struct Hunk {
     /// Line pairs that contain modified lines. This does not include
     /// padding, so at least one of the two lines has novel content.
     pub(crate) lines: Vec<(Option<LineNumber>, Option<LineNumber>)>,
-    /// The function context to show in the hunk header, computed while
-    /// the parse trees are still available.
+    /// The context to show in the hunk header, computed while the parse trees
+    /// are still available.
     pub(crate) context: Option<String>,
 }
 
