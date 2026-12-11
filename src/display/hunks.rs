@@ -703,10 +703,10 @@ pub(crate) fn matched_lines_indexes_for_hunk(
 /// even when the RHS lines are aligned earlier. Callers of
 /// [`matched_lines_indexes_for_hunk`] only search after the previous
 /// hunk, so they need this order.
-pub(crate) fn sorted_by_matched_lines(
-    hunks: &[Hunk],
+pub(crate) fn sorted_by_matched_lines<'a>(
+    hunks: &'a [Hunk],
     matched_lines: &[(Option<LineNumber>, Option<LineNumber>)],
-) -> Vec<Hunk> {
+) -> Vec<&'a Hunk> {
     let mut lhs_indexes: DftHashMap<LineNumber, usize> = DftHashMap::default();
     let mut rhs_indexes: DftHashMap<LineNumber, usize> = DftHashMap::default();
     for (i, (lhs_line, rhs_line)) in matched_lines.iter().enumerate() {
@@ -718,7 +718,7 @@ pub(crate) fn sorted_by_matched_lines(
         }
     }
 
-    let mut hunks = hunks.to_vec();
+    let mut hunks: Vec<&Hunk> = hunks.iter().collect();
     hunks.sort_by_cached_key(|hunk| {
         let lhs_start = hunk
             .novel_lhs

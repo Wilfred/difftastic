@@ -552,7 +552,7 @@ pub(crate) fn print(
     }
 
     let matched_lines = all_matched_lines_filled(lhs_mps, rhs_mps, &lhs_lines, &rhs_lines);
-    let hunks = &sorted_by_matched_lines(hunks, &matched_lines);
+    let hunks = sorted_by_matched_lines(hunks, &matched_lines);
     let mut matched_lines_to_print = &matched_lines[..];
 
     let mut lhs_max_visible_line = 1.into();
