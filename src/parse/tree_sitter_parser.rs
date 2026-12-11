@@ -1218,8 +1218,7 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
 
             TreeSitterConfig {
                 language: language.clone(),
-                // Label and reference names are hidden tokens in this grammar.
-                atom_nodes: ["string", "number", "label", "ref", "url"]
+                atom_nodes: ["string", "number", "label", "ref", "url", "text"]
                     .into_iter()
                     .collect(),
                 delimiter_tokens: vec![("(", ")"), ("[", "]"), ("{", "}"), ("$", "$")],
