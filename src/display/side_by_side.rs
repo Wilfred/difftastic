@@ -7,7 +7,7 @@ use owo_colors::{OwoColorize, Style};
 
 use crate::constants::Side;
 use crate::display::context::all_matched_lines_filled;
-use crate::display::hunks::{matched_lines_indexes_for_hunk, Hunk};
+use crate::display::hunks::{matched_lines_indexes_for_hunk, sorted_by_matched_lines, Hunk};
 use crate::display::style::{
     self, apply_colors, apply_line_number_color, color_positions, novel_style, replace_tabs,
     split_and_apply, width_respecting_tabs, BackgroundColor,
@@ -552,6 +552,7 @@ pub(crate) fn print(
     }
 
     let matched_lines = all_matched_lines_filled(lhs_mps, rhs_mps, &lhs_lines, &rhs_lines);
+    let hunks = &sorted_by_matched_lines(hunks, &matched_lines);
     let mut matched_lines_to_print = &matched_lines[..];
 
     let mut lhs_max_visible_line = 1.into();
