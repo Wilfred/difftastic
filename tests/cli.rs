@@ -167,6 +167,34 @@ fn out_of_order_hunk_doesnt_crash() {
     cmd.assert().success().stdout(predicate_fn);
 }
 
+/// Regression test for https://github.com/Wilfred/difftastic/issues/1123.
+#[test]
+fn lhs_only_hunk_before_earlier_rhs_hunk_json() {
+    let mut cmd = get_base_command();
+
+    cmd.env("DFT_UNSTABLE", "yes")
+        .arg("--display=json")
+        .arg("sample_files/cli_tests/lhs_hunk_first_1.ts")
+        .arg("sample_files/cli_tests/lhs_hunk_first_2.ts");
+
+    let predicate_fn = predicate::str::contains(r#""content":"a""#);
+    cmd.assert().success().stdout(predicate_fn);
+}
+
+/// Regression test for https://github.com/Wilfred/difftastic/issues/1123.
+#[test]
+fn lhs_only_hunk_before_earlier_rhs_hunk_no_context() {
+    let mut cmd = get_base_command();
+
+    cmd.arg("--color=never")
+        .arg("--context=0")
+        .arg("sample_files/cli_tests/lhs_hunk_first_1.ts")
+        .arg("sample_files/cli_tests/lhs_hunk_first_2.ts");
+
+    let predicate_fn = predicate::str::contains("2/2");
+    cmd.assert().success().stdout(predicate_fn);
+}
+
 #[test]
 fn makefile_text_as_atom() {
     let mut cmd = get_base_command();

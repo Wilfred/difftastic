@@ -697,6 +697,44 @@ pub(crate) fn matched_lines_indexes_for_hunk(
     (start_i, end_i)
 }
 
+/// Return `hunks` in the order in which they start in `matched_lines`.
+///
+/// A hunk with only LHS lines can precede a hunk with only RHS lines
+/// even when the RHS lines are aligned earlier. Callers of
+/// [`matched_lines_indexes_for_hunk`] only search after the previous
+/// hunk, so they need this order.
+pub(crate) fn sorted_by_matched_lines<'a>(
+    hunks: &'a [Hunk],
+    matched_lines: &[(Option<LineNumber>, Option<LineNumber>)],
+) -> Vec<&'a Hunk> {
+    let mut lhs_indexes: DftHashMap<LineNumber, usize> = DftHashMap::default();
+    let mut rhs_indexes: DftHashMap<LineNumber, usize> = DftHashMap::default();
+    for (i, (lhs_line, rhs_line)) in matched_lines.iter().enumerate() {
+        if let Some(lhs_line) = lhs_line {
+            lhs_indexes.entry(*lhs_line).or_insert(i);
+        }
+        if let Some(rhs_line) = rhs_line {
+            rhs_indexes.entry(*rhs_line).or_insert(i);
+        }
+    }
+
+    let mut hunks: Vec<&Hunk> = hunks.iter().collect();
+    hunks.sort_by_cached_key(|hunk| {
+        let lhs_start = hunk
+            .novel_lhs
+            .iter()
+            .filter_map(|l| lhs_indexes.get(l))
+            .min();
+        let rhs_start = hunk
+            .novel_rhs
+            .iter()
+            .filter_map(|r| rhs_indexes.get(r))
+            .min();
+        lhs_start.into_iter().chain(rhs_start).min().copied()
+    });
+    hunks
+}
+
 #[cfg(test)]
 mod tests {
     use std::iter::FromIterator;
