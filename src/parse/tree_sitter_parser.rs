@@ -1212,6 +1212,26 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 sub_languages: vec![],
             }
         }
+        Typst => {
+            let language_fn = codebook_tree_sitter_typst::LANGUAGE;
+            let language = tree_sitter::Language::new(language_fn);
+
+            TreeSitterConfig {
+                language: language.clone(),
+                // Label and reference names are hidden tokens in this grammar.
+                atom_nodes: ["string", "number", "label", "ref", "url"]
+                    .into_iter()
+                    .collect(),
+                delimiter_tokens: vec![("(", ")"), ("[", "]"), ("{", "}"), ("$", "$")],
+                ignore_trailing_tokens: vec![],
+                highlight_query: ts::Query::new(
+                    &language,
+                    include_str!("../../vendored_parsers/highlights/typst.scm"),
+                )
+                .unwrap(),
+                sub_languages: vec![],
+            }
+        }
         Xml => {
             let language_fn = tree_sitter_xml::LANGUAGE_XML;
             let language = tree_sitter::Language::new(language_fn);
