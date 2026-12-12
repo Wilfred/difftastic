@@ -93,6 +93,8 @@ fn is_context_node(kind: &str) -> bool {
             | "enum_definition"
             | "enum_item"
             | "enum_specifier"
+            // Namespaces.
+            | "namespace_definition"
     )
 }
 
@@ -1374,6 +1376,38 @@ int main(int argc, char **argv) {
         assert_eq!(
             find_context(src, Some(&tree), inside_point),
             Some("abstract class C".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_cpp_namespace() {
+        let src = "namespace outer {\nint x = 0;\n}\n";
+        let tree = tsp::to_tree(src, &tsp::from_language(Language::CPlusPlus));
+        let inside_point = tree_sitter::Point { row: 1, column: 0 };
+
+        assert_eq!(
+            find_context(src, Some(&tree), inside_point),
+            Some("namespace outer".to_string())
+        );
+
+        let nested_src = "namespace a::b {\nint x = 0;\n}\n";
+        let nested_tree = tsp::to_tree(nested_src, &tsp::from_language(Language::CPlusPlus));
+
+        assert_eq!(
+            find_context(nested_src, Some(&nested_tree), inside_point),
+            Some("namespace a::b".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_cpp_namespace_keeps_the_function() {
+        let src = "namespace outer {\nvoid f() {\n    a();\n}\n}\n";
+        let tree = tsp::to_tree(src, &tsp::from_language(Language::CPlusPlus));
+        let inside_point = tree_sitter::Point { row: 2, column: 0 };
+
+        assert_eq!(
+            find_context(src, Some(&tree), inside_point),
+            Some("void f()".to_string())
         );
     }
 
