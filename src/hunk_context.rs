@@ -860,6 +860,33 @@ fn macro_context(
     }
 }
 
+/// The Rust macro invocation a hunk inside its token tree belongs to, as a
+/// context: `m!(`. A macro call carries no call node, so the invocation is
+/// the closest context for the closures and expressions it receives.
+fn macro_invocation_context(
+    src: &str,
+    node: &tree_sitter::Node,
+    context_point: tree_sitter::Point,
+) -> Option<String> {
+    if node.kind() != "macro_invocation" {
+        return None;
+    }
+    let tree = last_named_child(node)?;
+    if tree.kind() != "token_tree"
+        || context_point <= tree.start_position()
+        || context_point > tree.end_position()
+    {
+        return None;
+    }
+    let text = &src[node.start_byte()..tree.start_byte()];
+    let signature = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if signature.is_empty() {
+        None
+    } else {
+        Some(signature)
+    }
+}
+
 /// The call a `do` block belongs to, as a context: the signature runs from
 /// the call to the first statement of the block, so `foo do` is shown.
 fn do_block_context(src: &str, node: &tree_sitter::Node) -> Option<String> {
@@ -941,6 +968,7 @@ fn find_context_from_cursor(
     let block = do_block_context(src, &node);
     let creation = creation_context(src, &node, context_point);
     let macro_sig = macro_context(src, &node, context_point);
+    let invocation = macro_invocation_context(src, &node, context_point);
     // An anonymous function without a name of its own or a naming prefix is
     // not a context: a bare `function()` or `() =>` says less than the
     // enclosing definition, so the enclosing context is kept.
@@ -961,6 +989,8 @@ fn find_context_from_cursor(
         context = Some(creation);
     } else if let Some(macro_sig) = macro_sig {
         context = Some(macro_sig);
+    } else if let Some(invocation) = invocation {
+        context = Some(invocation);
     } else if eligible {
         // The grammars name the body with a `body` field; Haskell's class uses
         // `declarations`, Zig's container is a child of the declaration that
@@ -2263,6 +2293,18 @@ int main(int argc, char **argv) {
                 "{language:?}: {src}"
             );
         }
+    }
+
+    #[test]
+    fn test_find_context_rust_macro_invocation() {
+        let src = "fn f() {\n    m!(|x| {\n        a();\n        x + 1\n    });\n}\n";
+        assert_eq!(context_at(src, Language::Rust, 3), Some("m!".to_string()));
+    }
+
+    #[test]
+    fn test_find_context_macro_definition_keeps_the_language_name() {
+        let src = "macro_rules! m {\n    ($x:expr) => {\n        a();\n    };\n}\n";
+        assert_eq!(context_at(src, Language::Rust, 3), None);
     }
 
     #[test]
