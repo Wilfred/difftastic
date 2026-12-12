@@ -95,7 +95,7 @@ sample_files/hcl_1.hcl sample_files/hcl_2.hcl
 b4de7a8269018e05c0eba247d8097111  -
 
 sample_files/helpful_1.el sample_files/helpful_2.el
-a26c7b0e3758b387237d9932002211f8  -
+22d8670e5b15bd62415bf24e32cd1eda  -
 
 sample_files/html_1.html sample_files/html_2.html
 40cf5a085ac58331afdf8cc7fb366cae  -
@@ -137,7 +137,7 @@ sample_files/jsx_1.jsx sample_files/jsx_2.jsx
 89832bde34f9c54c99a1bfb0f68291a9  -
 
 sample_files/julia_1.jl sample_files/julia_2.jl
-10ac32ea1bd1d48b20386f1deeca40a0  -
+b492674432e8456341b80a154ffef148  -
 
 sample_files/load_1.js sample_files/load_2.js
 8d6d58c44e3c24488fcb4f7f6ce60746  -
@@ -173,7 +173,7 @@ sample_files/nest_1.rs sample_files/nest_2.rs
 a41771233ced3ad3ae55e89efcf3ff6e  -
 
 sample_files/nested_slider_1.el sample_files/nested_slider_2.el
-2a4e41f16b7ce9cb6692ef72754b9076  -
+4c5fa714387356bb37950885dce9da23  -
 
 sample_files/nested_slider_1.rs sample_files/nested_slider_2.rs
 342df46db959e8c90925ff4400c0fa63  -
@@ -260,7 +260,7 @@ sample_files/string_subwords_1.el sample_files/string_subwords_2.el
 25c9e7cc72bf1a0ed2211762ad3bd7bc  -
 
 sample_files/strings_1.el sample_files/strings_2.el
-4d39b32b53a056e1e770b8e5ab04790c  -
+3e04991646d77c422c647814fa36c9e3  -
 
 sample_files/swift_1.swift sample_files/swift_2.swift
 3a90686a3e172ae19a5fd7cef2f1b944  -
