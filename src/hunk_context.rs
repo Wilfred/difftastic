@@ -127,11 +127,46 @@ fn is_body_node(kind: &str) -> bool {
         kind,
         "block"
             | "class_body"
+            | "command"
             | "compound_statement"
             | "enum_class_body"
             | "function_body"
             | "statements"
     )
+}
+
+/// The child after which a definition's body starts, for the grammars that
+/// keep the body as direct expression children with no field or wrapper:
+/// Julia's `signature` and Emacs Lisp's `parameters`. A definition with a
+/// `body` field needs no boundary.
+fn body_boundary<'tree>(node: &tree_sitter::Node<'tree>) -> Option<tree_sitter::Node<'tree>> {
+    if node.child_by_field_name("body").is_some() {
+        return None;
+    }
+    let mut cursor = node.walk();
+    let mut boundary = None;
+    if cursor.goto_first_child() {
+        loop {
+            let child = cursor.node();
+            match cursor.field_name() {
+                // Emacs Lisp: the body follows the parameter list of
+                // `(defun f (x) ...)`.
+                Some("parameters") => boundary = Some(child),
+                _ => {
+                    // Julia: the body follows the signature child of
+                    // `function f(x) ... end`.
+                    if child.kind() == "signature" {
+                        boundary = Some(child);
+                    }
+                }
+            }
+            if !cursor.goto_next_sibling() {
+                break;
+            }
+        }
+        cursor.goto_parent();
+    }
+    boundary
 }
 
 /// Node kinds that are not part of a definition's signature: attributes, doc
@@ -974,7 +1009,10 @@ fn find_context_from_cursor(
     // enclosing definition, so the enclosing context is kept.
     let named_anonymous = prefix.is_some()
         || node.child_by_field_name("name").is_some()
-        || node.child_by_field_name("declarator").is_some();
+        || node.child_by_field_name("declarator").is_some()
+        // Julia's function definition carries no name field; the signature
+        // boundary marks it as a definition of its own.
+        || body_boundary(&node).is_some();
     let eligible = if is_anonymous_function_node(node.kind()) && !named_anonymous {
         false
     } else {
@@ -1026,6 +1064,7 @@ fn find_context_from_cursor(
             .or(container);
         let body_id = body.map(|body| body.id());
         let body_start = body.map(|body| body.start_byte());
+        let boundary = body_id.is_none().then(|| body_boundary(&node)).flatten();
         let mut possible_new_context = String::new();
         cursor.goto_first_child();
         let mut last_token_end = tree_sitter::Point {
@@ -1033,12 +1072,14 @@ fn find_context_from_cursor(
             column: usize::MAX,
         };
         let mut seen_body = false;
+        let mut boundary_passed = false;
         loop {
             let child = cursor.node();
-            let is_body = match body_id {
-                Some(body_id) => child.id() == body_id,
-                None => is_body_node(child.kind()),
-            };
+            let is_body = boundary_passed
+                || match body_id {
+                    Some(body_id) => child.id() == body_id,
+                    None => is_body_node(child.kind()),
+                };
             if is_body {
                 seen_body = true;
             } else if !seen_body && !is_ignored_node(child.kind()) {
@@ -1067,6 +1108,11 @@ fn find_context_from_cursor(
                             &mut last_token_end,
                         );
                     }
+                }
+            }
+            if let Some(boundary) = &boundary {
+                if boundary.id() == child.id() {
+                    boundary_passed = true;
                 }
             }
             if !cursor.goto_next_sibling() {
@@ -2284,6 +2330,50 @@ int main(int argc, char **argv) {
                 Language::Kotlin,
                 1,
                 "object : Runnable",
+            ),
+        ];
+        for (src, language, row, expected) in cases {
+            assert_eq!(
+                context_at(src, language, row),
+                Some(expected.to_string()),
+                "{language:?}: {src}"
+            );
+        }
+    }
+
+    #[test]
+    #[test]
+    fn test_find_context_grammars_without_body_fields() {
+        let cases = [
+            (
+                "function f(x)\n    a\n    return x + 1\nend\n",
+                Language::Julia,
+                2,
+                "function f(x)",
+            ),
+            (
+                "(defun f (x)\n  a\n  (+ x 1))\n",
+                Language::EmacsLisp,
+                2,
+                "(defun f (x)",
+            ),
+            (
+                "(defun f (x)\n  \"doc\"\n  a\n  (+ x 1))\n",
+                Language::EmacsLisp,
+                3,
+                "(defun f (x)",
+            ),
+            (
+                "function f\n    echo a\n    echo b\nend\n",
+                Language::Fish,
+                2,
+                "function f",
+            ),
+            (
+                "function f --description 'x'\n    echo a\n    echo b\nend\n",
+                Language::Fish,
+                3,
+                "function f --description 'x'",
             ),
         ];
         for (src, language, row, expected) in cases {
