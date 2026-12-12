@@ -946,6 +946,38 @@ fn macro_context(
     }
 }
 
+/// The Rust macro definition a hunk inside its rules belongs to, as a
+/// context: the signature runs from the directive to the rule delimiters, so
+/// a hunk in a rule shows `macro_rules! m`. The delimiters are anonymous
+/// tokens of the definition, so the signature drops them.
+fn macro_definition_context(
+    src: &str,
+    node: &tree_sitter::Node,
+    context_point: tree_sitter::Point,
+) -> Option<String> {
+    if node.kind() != "macro_definition" {
+        return None;
+    }
+    let mut cursor = node.walk();
+    let first_rule = node
+        .children(&mut cursor)
+        .find(|child| child.kind() == "macro_rule")?;
+    if context_point <= node.start_position() || context_point > node.end_position() {
+        return None;
+    }
+    let text = &src[node.start_byte()..first_rule.start_byte()];
+    let mut signature = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    while matches!(signature.chars().last(), Some('{' | '(' | '[')) {
+        signature.pop();
+        signature = signature.trim_end().to_string();
+    }
+    if signature.is_empty() {
+        None
+    } else {
+        Some(signature)
+    }
+}
+
 /// The call a `do` block belongs to, as a context: the signature runs from
 /// the call to the first statement of the block, so `foo do` is shown.
 fn do_block_context(src: &str, node: &tree_sitter::Node) -> Option<String> {
@@ -1027,6 +1059,7 @@ fn find_context_from_cursor(
     let block = do_block_context(src, &node);
     let creation = creation_context(src, &node, context_point);
     let macro_sig = macro_context(src, &node, context_point);
+    let macro_def = macro_definition_context(src, &node, context_point);
     // An anonymous function without a name of its own or a naming prefix is
     // not a context: a bare `function()` or `() =>` says less than the
     // enclosing definition, so the enclosing context is kept.
@@ -1047,6 +1080,8 @@ fn find_context_from_cursor(
         context = Some(creation);
     } else if let Some(macro_sig) = macro_sig {
         context = Some(macro_sig);
+    } else if let Some(macro_def) = macro_def {
+        context = Some(macro_def);
     } else if eligible {
         // The grammars name the body with a `body` field; Haskell's class uses
         // `declarations`, Zig's container is a child of the declaration that
@@ -2529,6 +2564,24 @@ int main(int argc, char **argv) {
         assert_eq!(context_at(src, Language::C, 0), None);
         let guard_src = "#define GUARD\nint x = 1;\n";
         assert_eq!(context_at(guard_src, Language::C, 1), None);
+    }
+
+    #[test]
+    fn test_find_context_rust_macro_definition() {
+        let src = "macro_rules! m {\n    ($x:expr) => {\n        a();\n    };\n}\n";
+        assert_eq!(
+            context_at(src, Language::Rust, 3),
+            Some("macro_rules! m".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_rust_macro_invocation_keeps_the_enclosing_context() {
+        let src = "fn f() {\n    m!(|x| {\n        a();\n        x + 1\n    });\n}\n";
+        assert_eq!(
+            context_at(src, Language::Rust, 3),
+            Some("fn f()".to_string())
+        );
     }
 
     #[test]
