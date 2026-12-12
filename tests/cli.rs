@@ -268,6 +268,22 @@ fn git_style_arguments_new_file() {
 }
 
 #[test]
+fn skip_unchanged_shows_permission_only_changes() {
+    let mut cmd = get_base_command();
+
+    cmd.arg("--skip-unchanged")
+        .arg("identical.scala")
+        .arg("sample_files/identical_1.scala")
+        .arg("abcdef1234")
+        .arg("100644")
+        .arg("sample_files/identical_2.scala")
+        .arg("abcdef1234")
+        .arg("100755");
+    let predicate_fn = predicate::str::contains("File permissions changed from 100644 to 100755");
+    cmd.assert().success().stdout(predicate_fn);
+}
+
+#[test]
 fn drop_different_path_starts() {
     let mut cmd = get_base_command();
 
