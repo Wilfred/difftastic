@@ -8,6 +8,9 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::constants::Side;
 use crate::hash::DftHashMap;
+use crate::hunk_context::{
+    signature_diff, signature_segments, HunkContext, SignatureChange, SignatureSegment,
+};
 use crate::lines::{byte_len, split_on_newlines};
 use crate::options::DisplayOptions;
 use crate::parse::syntax::{AtomKind, MatchKind, MatchedPos, StringKind, TokenKind};
@@ -536,12 +539,55 @@ pub(crate) fn apply_line_number_color(
     }
 }
 
+/// Truncate the aligned signature to the display width, keeping its
+/// beginning.
+fn truncate_signature(
+    segments: &[SignatureSegment],
+    max_width: usize,
+    tab_width: usize,
+) -> Vec<SignatureSegment> {
+    let mut truncated = Vec::new();
+    let mut remaining = max_width;
+    for segment in segments {
+        let width = width_respecting_tabs(&segment.text, tab_width);
+        if width <= remaining {
+            truncated.push(segment.clone());
+            remaining -= width;
+        } else {
+            let end = byte_offset_for_width(&segment.text, remaining, tab_width);
+            if end > 0 {
+                truncated.push(SignatureSegment {
+                    text: segment.text[..end].to_string(),
+                    change: segment.change,
+                });
+            }
+            break;
+        }
+    }
+    truncated
+}
+
+/// Render the aligned signature with the removed tokens red, the added
+/// tokens green and the unchanged parts dimmed.
+fn style_signature(segments: &[SignatureSegment]) -> String {
+    let mut styled = String::new();
+    for segment in segments {
+        styled.push_str(&match segment.change {
+            SignatureChange::Equal => segment.text.clone().dimmed().to_string(),
+            SignatureChange::Removed => segment.text.clone().red().to_string(),
+            SignatureChange::Added => segment.text.clone().green().to_string(),
+        });
+    }
+    styled
+}
+
 pub(crate) fn header(
     display_path: &str,
     extra_info: Option<&String>,
     hunk_num: usize,
     hunk_total: usize,
     file_format: &FileFormat,
+    context: Option<&HunkContext>,
     display_options: &DisplayOptions,
 ) -> String {
     let divider = if hunk_total == 1 {
@@ -557,10 +603,57 @@ pub(crate) fn header(
         hunk_num,
     );
 
-    let mut trailer = format!(" --- {}{}", divider, file_format);
-    if display_options.use_color {
-        trailer = trailer.dimmed().to_string();
-    }
+    // Show the function or type that contains the hunk instead of the
+    // language name. When the two sides define different signatures, show
+    // the signature with the removed tokens red and the added tokens green;
+    // without colours, show the compact differing parts. The signature is
+    // always drawn from its beginning and truncated to the display width, as
+    // far as the path itself allows, even when the change falls past the
+    // truncation.
+    let tab_width = display_options.tab_width;
+    let prefix_width =
+        width_respecting_tabs(display_path, tab_width) + " --- ".len() + divider.len();
+    let context_width = display_options
+        .terminal_width
+        .saturating_sub(prefix_width + 1);
+    let fit = |context: &str| {
+        if width_respecting_tabs(context, tab_width) <= context_width {
+            context.to_string()
+        } else {
+            let end = byte_offset_for_width(context, context_width, tab_width);
+            context[..end].to_string()
+        }
+    };
+    let trailer = match context {
+        Some(HunkContext::Changed { lhs, rhs }) if display_options.use_color => {
+            let segments = signature_segments(lhs, rhs);
+            let segments = truncate_signature(&segments, context_width, tab_width);
+            format!(
+                "{}{}",
+                format!(" --- {}", divider).dimmed(),
+                style_signature(&segments)
+            )
+        }
+        _ => {
+            let suffix = match context {
+                Some(HunkContext::Same(context)) => fit(context),
+                Some(HunkContext::Changed { lhs, rhs }) => {
+                    let diff = signature_diff(lhs, rhs);
+                    if width_respecting_tabs(&diff, tab_width) <= context_width {
+                        diff
+                    } else {
+                        fit(rhs)
+                    }
+                }
+                None => file_format.to_string(),
+            };
+            let mut trailer = format!(" --- {}{}", divider, suffix);
+            if display_options.use_color {
+                trailer = trailer.dimmed().to_string();
+            }
+            trailer
+        }
+    };
 
     match extra_info {
         Some(extra_info) if hunk_num == 1 => {
@@ -608,6 +701,209 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn header_context_fits_display_width() {
+        let display_options = DisplayOptions {
+            terminal_width: 40,
+            ..DisplayOptions::default()
+        };
+        let context = HunkContext::Same(
+            "def 这是一个非常长的中文函数名称(参数一, 参数二, 参数三):".to_string(),
+        );
+        let header = header(
+            "old.py",
+            None,
+            1,
+            1,
+            &FileFormat::PlainText,
+            Some(&context),
+            &display_options,
+        );
+        assert!(header.width() <= display_options.terminal_width);
+    }
+
+    #[test]
+    fn header_path_reserves_display_width() {
+        let display_options = DisplayOptions {
+            terminal_width: 60,
+            ..DisplayOptions::default()
+        };
+        let path = "一个汉字两列宽的路径名称";
+        let context = HunkContext::Same("fn foo_bar_baz_qux()".to_string());
+        let header = header(
+            path,
+            None,
+            1,
+            1,
+            &FileFormat::PlainText,
+            Some(&context),
+            &display_options,
+        );
+        assert!(header.ends_with("fn foo_bar_baz_qux()"));
+    }
+
+    #[test]
+    fn header_shows_changed_signature_diff() {
+        let display_options = DisplayOptions {
+            terminal_width: 80,
+            ..DisplayOptions::default()
+        };
+        let context = HunkContext::Changed {
+            lhs: "int foo(int x)".to_string(),
+            rhs: "int bar(int x)".to_string(),
+        };
+        let header = header(
+            "old.c",
+            None,
+            1,
+            1,
+            &FileFormat::PlainText,
+            Some(&context),
+            &display_options,
+        );
+        assert!(header.ends_with("foo -> bar"));
+    }
+
+    #[test]
+    fn header_truncates_a_long_compact_diff_to_the_new_signature() {
+        let display_options = DisplayOptions {
+            terminal_width: 40,
+            ..DisplayOptions::default()
+        };
+        let context = HunkContext::Changed {
+            lhs: "int foo_with_a_very_long_name_one(x)".to_string(),
+            rhs: "int bar_with_a_very_long_name_two(x)".to_string(),
+        };
+        let header = header(
+            "old.c",
+            None,
+            1,
+            1,
+            &FileFormat::PlainText,
+            Some(&context),
+            &display_options,
+        );
+        // The compact diff does not fit, so the new signature is fitted to
+        // the width and the old name is dropped.
+        assert!(!header.contains("foo_with"));
+        assert!(header.contains("bar_with_a"));
+    }
+
+    fn strip_ansi(src: &str) -> String {
+        let mut out = String::new();
+        let mut chars = src.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\u{1b}' && chars.peek() == Some(&'[') {
+                chars.next();
+                for ch in chars.by_ref() {
+                    if ch.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn header_colors_changed_signature_parts() {
+        let display_options = DisplayOptions {
+            terminal_width: 80,
+            use_color: true,
+            ..DisplayOptions::default()
+        };
+        let context = HunkContext::Changed {
+            lhs: "int foo(int x)".to_string(),
+            rhs: "int bar(int x)".to_string(),
+        };
+        let header = header(
+            "old.c",
+            None,
+            1,
+            1,
+            &FileFormat::PlainText,
+            Some(&context),
+            &display_options,
+        );
+        assert!(header.contains("\u{1b}[31m"));
+        assert!(header.contains("\u{1b}[32m"));
+        assert_eq!(strip_ansi(&header), "old.c --- int foo bar(int x)");
+    }
+
+    #[test]
+    fn header_truncates_colored_signature_to_width() {
+        let display_options = DisplayOptions {
+            terminal_width: 30,
+            use_color: true,
+            ..DisplayOptions::default()
+        };
+        let context = HunkContext::Changed {
+            lhs: "int very_long_function_name(int first_parameter)".to_string(),
+            rhs: "int other_long_function_name(int first_parameter)".to_string(),
+        };
+        let header = header(
+            "old.c",
+            None,
+            1,
+            1,
+            &FileFormat::PlainText,
+            Some(&context),
+            &display_options,
+        );
+        assert!(strip_ansi(&header).width() <= display_options.terminal_width);
+    }
+
+    #[test]
+    fn header_keeps_the_beginning_of_a_long_signature() {
+        let display_options = DisplayOptions {
+            terminal_width: 40,
+            use_color: true,
+            ..DisplayOptions::default()
+        };
+        let context = HunkContext::Changed {
+            lhs: "fn long_signature(alpha: i32, beta: i32, gamma: i32, delta: i32)".to_string(),
+            rhs: "fn long_signature(alpha: i32, beta: i32, gamma: i32, delta: i64)".to_string(),
+        };
+        let header = header(
+            "old.c",
+            None,
+            1,
+            1,
+            &FileFormat::PlainText,
+            Some(&context),
+            &display_options,
+        );
+        let visible = strip_ansi(&header);
+        assert!(visible.starts_with("old.c --- fn long_signature("));
+        assert!(!visible.contains('…'));
+        assert!(visible.width() <= display_options.terminal_width);
+    }
+
+    #[test]
+    fn header_changed_signature_falls_back_to_new_signature() {
+        let display_options = DisplayOptions {
+            terminal_width: 20,
+            ..DisplayOptions::default()
+        };
+        let context = HunkContext::Changed {
+            lhs: "short()".to_string(),
+            rhs: "much_longer_signature(int a, int b)".to_string(),
+        };
+        let header = header(
+            "old.c",
+            None,
+            1,
+            1,
+            &FileFormat::PlainText,
+            Some(&context),
+            &display_options,
+        );
+        assert!(header.width() <= display_options.terminal_width);
+        assert!(!header.contains(" -> "));
     }
 
     #[test]
