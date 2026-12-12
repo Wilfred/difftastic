@@ -831,6 +831,35 @@ fn creation_context(
     }
 }
 
+/// The `#define` whose replacement contains the point, as a context: the
+/// signature runs from the directive to the replacement, so a hunk inside a
+/// macro body shows `#define F(x)`. The replacement of an object-like macro
+/// starts on the next line, so the range is the node's own.
+fn macro_context(
+    src: &str,
+    node: &tree_sitter::Node,
+    context_point: tree_sitter::Point,
+) -> Option<String> {
+    if !matches!(node.kind(), "preproc_def" | "preproc_function_def") {
+        return None;
+    }
+    let value = node.child_by_field_name("value")?;
+    if context_point <= node.start_position() || context_point > node.end_position() {
+        return None;
+    }
+    let text = &src[node.start_byte()..value.start_byte()];
+    let mut signature = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    while signature.ends_with('\\') {
+        signature.pop();
+        signature = signature.trim_end().to_string();
+    }
+    if signature.is_empty() {
+        None
+    } else {
+        Some(signature)
+    }
+}
+
 /// The call a `do` block belongs to, as a context: the signature runs from
 /// the call to the first statement of the block, so `foo do` is shown.
 fn do_block_context(src: &str, node: &tree_sitter::Node) -> Option<String> {
@@ -911,6 +940,7 @@ fn find_context_from_cursor(
     let variable = variable_context(src, &node, context_point);
     let block = do_block_context(src, &node);
     let creation = creation_context(src, &node, context_point);
+    let macro_sig = macro_context(src, &node, context_point);
     // An anonymous function without a name of its own or a naming prefix is
     // not a context: a bare `function()` or `() =>` says less than the
     // enclosing definition, so the enclosing context is kept.
@@ -929,6 +959,8 @@ fn find_context_from_cursor(
         context = Some(block);
     } else if let Some(creation) = creation {
         context = Some(creation);
+    } else if let Some(macro_sig) = macro_sig {
+        context = Some(macro_sig);
     } else if eligible {
         // The grammars name the body with a `body` field; Haskell's class uses
         // `declarations`, Zig's container is a child of the declaration that
@@ -2231,6 +2263,48 @@ int main(int argc, char **argv) {
                 "{language:?}: {src}"
             );
         }
+    }
+
+    #[test]
+    fn test_find_context_macro() {
+        let cases = [
+            (
+                "#define F(x) do { \\\n    a(); \\\n} while (0)\n",
+                Language::C,
+                1,
+                "#define F(x)",
+            ),
+            ("#define G \\\n    (1 + 2)\n", Language::C, 1, "#define G"),
+            (
+                "#define H(x) \\\n    do { x++; } while (0)\n",
+                Language::CPlusPlus,
+                1,
+                "#define H(x)",
+            ),
+            (
+                "#define G \\\n    (1 + 2)\n",
+                Language::CPlusPlus,
+                1,
+                "#define G",
+            ),
+        ];
+        for (src, language, row, expected) in cases {
+            assert_eq!(
+                context_at(src, language, row),
+                Some(expected.to_string()),
+                "{language:?}: {src}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_find_context_macro_skips_the_directive_line() {
+        // The directive line is the node itself, and a macro without a
+        // replacement has no body, so neither is a context.
+        let src = "#define F(x) do { \\\n    a(); \\\n} while (0)\n";
+        assert_eq!(context_at(src, Language::C, 0), None);
+        let guard_src = "#define GUARD\nint x = 1;\n";
+        assert_eq!(context_at(guard_src, Language::C, 1), None);
     }
 
     #[test]
