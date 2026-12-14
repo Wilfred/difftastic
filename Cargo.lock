@@ -295,6 +295,7 @@ dependencies = [
  "typed-arena",
  "unicode-width",
  "version_check",
+ "winapi-util",
 ]
 
 [[package]]

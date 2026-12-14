@@ -77,6 +77,14 @@ OPTIONS
 
 : Print help information.
 
+**\-\-hyperlink**[=_FORMAT_]
+
+: Print file headers as OSC 8 terminal hyperlinks. Without a value, links use `file://{host}{path}`. With a value, it is a template where `{path}` is the absolute, percent-encoded path of the file, `{host}` is the hostname, and `{line}` is the first line shown for the hunk, including context lines. For example:
+
+    ```
+    $ difft --hyperlink='vscode://file{path}:{line}' old.rs new.rs
+    ```
+
 **\-\-ignore-comments**
 
 : Don't consider comments when diffing.

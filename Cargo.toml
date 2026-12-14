@@ -141,6 +141,9 @@ ts-parser-perl = "1.2.0"
 [target.'cfg(not(any(windows, target_os = "illumos", target_os = "freebsd")))'.dependencies]
 tikv-jemallocator = "0.7"
 
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1.9"
+
 [dev-dependencies]
 assert_cmd = "2.0.17"
 predicates = "3.1.3"

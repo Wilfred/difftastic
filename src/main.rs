@@ -106,10 +106,11 @@ use tikv_jemallocator::Jemalloc;
 #[global_allocator]
 static GLOBAL: Jemalloc = Jemalloc;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::{env, thread};
 
 use humansize::{format_size, FormatSizeOptions, BINARY};
+use line_numbers::LineNumber;
 use owo_colors::OwoColorize;
 use rayon::prelude::*;
 use strum::IntoEnumIterator;
@@ -401,6 +402,16 @@ fn main() {
     };
 }
 
+/// The absolute path of the file to link to in hyperlinks, preferring
+/// the RHS. `None` if neither side is a named file.
+fn hyperlink_file_path(lhs_path: &FileArgument, rhs_path: &FileArgument) -> Option<PathBuf> {
+    let path = match (rhs_path, lhs_path) {
+        (FileArgument::NamedPath(path), _) | (_, FileArgument::NamedPath(path)) => path,
+        _ => return None,
+    };
+    Some(std::path::absolute(path).unwrap_or_else(|_| path.clone()))
+}
+
 /// Print a diff between two files.
 fn diff_file(
     display_path: &str,
@@ -433,6 +444,7 @@ fn diff_file(
             return DiffResult {
                 extra_info: renamed,
                 display_path: display_path.to_owned(),
+                file_path: hyperlink_file_path(lhs_path, rhs_path),
                 file_format: FileFormat::Binary,
                 lhs_src: FileContent::Binary,
                 rhs_src: FileContent::Binary,
@@ -578,6 +590,7 @@ fn diff_conflicts_file(
 fn check_only_text(
     file_format: &FileFormat,
     display_path: &str,
+    file_path: Option<PathBuf>,
     extra_info: Option<String>,
     lhs_src: &str,
     rhs_src: &str,
@@ -590,6 +603,7 @@ fn check_only_text(
 
     DiffResult {
         display_path: display_path.to_owned(),
+        file_path,
         extra_info,
         file_format: file_format.clone(),
         lhs_src: FileContent::Text(lhs_src.into()),
@@ -605,7 +619,7 @@ fn check_only_text(
 fn diff_file_content(
     display_path: &str,
     extra_info: Option<String>,
-    _lhs_path: &FileArgument,
+    lhs_path: &FileArgument,
     rhs_path: &FileArgument,
     lhs_src: &str,
     rhs_src: &str,
@@ -613,6 +627,8 @@ fn diff_file_content(
     diff_options: &DiffOptions,
     overrides: &[(LanguageOverride, Vec<glob::Pattern>)],
 ) -> DiffResult {
+    let file_path = hyperlink_file_path(lhs_path, rhs_path);
+
     let guess_src = match rhs_path {
         FileArgument::DevNull => &lhs_src,
         _ => &rhs_src,
@@ -632,6 +648,7 @@ fn diff_file_content(
         return DiffResult {
             extra_info,
             display_path: display_path.to_owned(),
+            file_path,
             file_format,
             lhs_src: FileContent::Text("".into()),
             rhs_src: FileContent::Text("".into()),
@@ -647,7 +664,14 @@ fn diff_file_content(
         None => {
             let file_format = FileFormat::PlainText;
             if diff_options.check_only {
-                return check_only_text(&file_format, display_path, extra_info, lhs_src, rhs_src);
+                return check_only_text(
+                    &file_format,
+                    display_path,
+                    file_path,
+                    extra_info,
+                    lhs_src,
+                    rhs_src,
+                );
             }
 
             let (lhs_positions, rhs_positions) = line_parser::change_positions(lhs_src, rhs_src);
@@ -679,6 +703,7 @@ fn diff_file_content(
                                 return DiffResult {
                                     extra_info,
                                     display_path: display_path.to_owned(),
+                                    file_path,
                                     file_format: FileFormat::SupportedLanguage(language),
                                     lhs_src: FileContent::Text(lhs_src.to_owned()),
                                     rhs_src: FileContent::Text(rhs_src.to_owned()),
@@ -784,6 +809,7 @@ fn diff_file_content(
                                 return check_only_text(
                                     &file_format,
                                     display_path,
+                                    file_path,
                                     extra_info,
                                     lhs_src,
                                     rhs_src,
@@ -809,6 +835,7 @@ fn diff_file_content(
                         return check_only_text(
                             &file_format,
                             display_path,
+                            file_path,
                             extra_info,
                             lhs_src,
                             rhs_src,
@@ -846,6 +873,7 @@ fn diff_file_content(
     DiffResult {
         extra_info,
         display_path: display_path.to_owned(),
+        file_path,
         file_format,
         lhs_src: FileContent::Text(lhs_src.to_owned()),
         rhs_src: FileContent::Text(rhs_src.to_owned()),
@@ -914,9 +942,11 @@ fn print_diff_result(display_options: &DisplayOptions, summary: &DiffResult) {
                         "{}",
                         display::style::header(
                             &summary.display_path,
+                            summary.file_path.as_deref(),
                             summary.extra_info.as_ref(),
                             1,
                             1,
+                            LineNumber(0),
                             &summary.file_format,
                             display_options
                         )
@@ -941,9 +971,11 @@ fn print_diff_result(display_options: &DisplayOptions, summary: &DiffResult) {
                     "{}",
                     display::style::header(
                         &summary.display_path,
+                        summary.file_path.as_deref(),
                         summary.extra_info.as_ref(),
                         1,
                         1,
+                        LineNumber(0),
                         &summary.file_format,
                         display_options
                     )
@@ -970,6 +1002,7 @@ fn print_diff_result(display_options: &DisplayOptions, summary: &DiffResult) {
                         &summary.rhs_positions,
                         hunks,
                         &summary.display_path,
+                        summary.file_path.as_deref(),
                         &summary.extra_info,
                         &summary.file_format,
                     );
@@ -979,6 +1012,7 @@ fn print_diff_result(display_options: &DisplayOptions, summary: &DiffResult) {
                         hunks,
                         display_options,
                         &summary.display_path,
+                        summary.file_path.as_deref(),
                         summary.extra_info.as_ref(),
                         &summary.file_format,
                         lhs_src,
@@ -996,9 +1030,11 @@ fn print_diff_result(display_options: &DisplayOptions, summary: &DiffResult) {
                     "{}",
                     display::style::header(
                         &summary.display_path,
+                        summary.file_path.as_deref(),
                         summary.extra_info.as_ref(),
                         1,
                         1,
+                        LineNumber(0),
                         &FileFormat::Binary,
                         display_options
                     )
@@ -1044,9 +1080,11 @@ fn print_diff_result(display_options: &DisplayOptions, summary: &DiffResult) {
                 "{}",
                 display::style::header(
                     &summary.display_path,
+                    summary.file_path.as_deref(),
                     summary.extra_info.as_ref(),
                     1,
                     1,
+                    LineNumber(0),
                     &FileFormat::Binary,
                     display_options
                 )

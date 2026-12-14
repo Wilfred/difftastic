@@ -128,6 +128,18 @@ pub(crate) fn extract_lines(hunk: &Hunk) -> Vec<(Option<LineNumber>, Option<Line
     relevant
 }
 
+/// The first RHS line among `rows`, the lines displayed for a hunk in
+/// order (including context). Falls back to the LHS for hunks that
+/// only remove lines.
+pub(crate) fn first_displayed_line(
+    rows: &[(Option<LineNumber>, Option<LineNumber>)],
+) -> LineNumber {
+    rows.iter()
+        .find_map(|(_, r)| *r)
+        .or(rows.iter().find_map(|(l, _)| *l))
+        .unwrap_or(LineNumber(0))
+}
+
 /// If any hunks are sufficiently close that they have overlapping
 /// lines, merge them.
 ///
@@ -1004,5 +1016,21 @@ mod tests {
                 (Some(5.into()), Some(5.into())),
             ]
         );
+    }
+
+    #[test]
+    fn test_first_displayed_line_prefers_rhs_context() {
+        let rows = vec![
+            (Some(4.into()), None),
+            (Some(5.into()), Some(5.into())),
+            (Some(6.into()), Some(5.into())),
+        ];
+        assert_eq!(first_displayed_line(&rows), LineNumber(5));
+    }
+
+    #[test]
+    fn test_first_displayed_line_lhs_only() {
+        let rows = vec![(Some(2.into()), None), (Some(3.into()), None)];
+        assert_eq!(first_displayed_line(&rows), LineNumber(2));
     }
 }

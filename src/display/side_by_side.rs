@@ -1,13 +1,14 @@
 //! Side-by-side (two column) display of diffs.
 
 use std::cmp::{max, min};
+use std::path::Path;
 
 use line_numbers::{LineNumber, SingleLineSpan};
 use owo_colors::{OwoColorize, Style};
 
 use crate::constants::Side;
 use crate::display::context::all_matched_lines_filled;
-use crate::display::hunks::{matched_lines_indexes_for_hunk, Hunk};
+use crate::display::hunks::{first_displayed_line, matched_lines_indexes_for_hunk, Hunk};
 use crate::display::style::{
     self, apply_colors, apply_line_number_color, color_positions, novel_style, replace_tabs,
     split_and_apply, width_respecting_tabs, BackgroundColor,
@@ -69,6 +70,7 @@ fn format_missing_line_num(
 /// Display `src` in a single column (e.g. a file removal or addition).
 fn display_single_column(
     display_path: &str,
+    file_path: Option<&Path>,
     old_path: Option<&String>,
     file_format: &FileFormat,
     src_lines: &[String],
@@ -82,9 +84,11 @@ fn display_single_column(
     let mut header_line = String::new();
     header_line.push_str(&style::header(
         display_path,
+        file_path,
         old_path,
         1,
         1,
+        LineNumber(0),
         file_format,
         display_options,
     ));
@@ -428,6 +432,7 @@ pub(crate) fn print(
     hunks: &[Hunk],
     display_options: &DisplayOptions,
     display_path: &str,
+    file_path: Option<&Path>,
     old_path: Option<&String>,
     file_format: &FileFormat,
     lhs_src: &str,
@@ -492,6 +497,7 @@ pub(crate) fn print(
     {
         for line in display_single_column(
             display_path,
+            file_path,
             old_path,
             file_format,
             &rhs_colored_lines,
@@ -511,6 +517,7 @@ pub(crate) fn print(
     {
         for line in display_single_column(
             display_path,
+            file_path,
             old_path,
             file_format,
             &lhs_colored_lines,
@@ -602,24 +609,26 @@ pub(crate) fn print(
     );
 
     for (i, hunk) in hunks.iter().enumerate() {
-        println!(
-            "{}",
-            style::header(
-                display_path,
-                old_path,
-                i + 1,
-                hunks.len(),
-                file_format,
-                display_options
-            )
-        );
-
         let (start_i, end_i) = matched_lines_indexes_for_hunk(
             matched_lines_to_print,
             hunk,
             display_options.num_context_lines as usize,
         );
         let aligned_lines = &matched_lines_to_print[start_i..end_i];
+
+        println!(
+            "{}",
+            style::header(
+                display_path,
+                file_path,
+                old_path,
+                i + 1,
+                hunks.len(),
+                first_displayed_line(aligned_lines),
+                file_format,
+                display_options
+            )
+        );
         // We iterate through hunks in order, so we know the next hunk
         // must appear after start_i. This makes
         // `matched_lines_indexes_for_hunk` faster on later
@@ -852,6 +861,7 @@ mod tests {
         let res_lines = display_single_column(
             "foo.py",
             None,
+            None,
             &FileFormat::SupportedLanguage(Language::Python),
             &["print(123)\n".to_owned()],
             Side::Right,
@@ -908,6 +918,7 @@ mod tests {
             &hunks,
             &DisplayOptions::default(),
             "foo-new.el",
+            None,
             None,
             &FileFormat::SupportedLanguage(Language::EmacsLisp),
             "foo",

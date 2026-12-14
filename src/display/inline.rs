@@ -1,10 +1,12 @@
 //! Inline, or "unified" diff display.
 
+use std::path::Path;
+
 use crate::constants::Side;
 use crate::display::context::{
     calculate_after_context, calculate_before_context, opposite_positions,
 };
-use crate::display::hunks::{extract_lines, Hunk};
+use crate::display::hunks::{extract_lines, first_displayed_line, Hunk};
 use crate::display::style::{self, apply_colors, apply_line_number_color};
 use crate::lines::{format_line_num, format_line_num_padded, split_on_newlines, MaxLine};
 use crate::options::DisplayOptions;
@@ -19,6 +21,7 @@ pub(crate) fn print(
     rhs_mps: &[MatchedPos],
     hunks: &[Hunk],
     display_path: &str,
+    file_path: Option<&Path>,
     extra_info: &Option<String>,
     file_format: &FileFormat,
 ) {
@@ -71,18 +74,6 @@ pub(crate) fn print(
     let rhs_line_nums_width = format_line_num(rhs_max_line).len();
 
     for (i, hunk) in hunks.iter().enumerate() {
-        println!(
-            "{}",
-            style::header(
-                display_path,
-                extra_info.as_ref(),
-                i + 1,
-                hunks.len(),
-                file_format,
-                display_options
-            )
-        );
-
         let hunk_lines = extract_lines(hunk);
 
         let before_lines = calculate_before_context(
@@ -98,6 +89,20 @@ pub(crate) fn print(
             lhs_max_line,
             rhs_max_line,
             display_options.num_context_lines as usize,
+        );
+
+        println!(
+            "{}",
+            style::header(
+                display_path,
+                file_path,
+                extra_info.as_ref(),
+                i + 1,
+                hunks.len(),
+                first_displayed_line(&[&before_lines[..], &hunk_lines[..]].concat()),
+                file_format,
+                display_options
+            )
         );
 
         for (lhs_line, _) in before_lines {

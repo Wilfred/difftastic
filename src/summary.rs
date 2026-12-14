@@ -1,6 +1,7 @@
 //! Data types summarising the result of diffing content.
 
 use std::fmt::Display;
+use std::path::PathBuf;
 
 use crate::display::hunks::Hunk;
 use crate::parse::guess_language::{self, language_name};
@@ -34,6 +35,9 @@ impl Display for FileFormat {
 #[derive(Debug)]
 pub(crate) struct DiffResult {
     pub(crate) display_path: String,
+    /// The absolute path of the file on disk, used for hyperlinks.
+    /// `None` if the file has no path (e.g. stdin or /dev/null).
+    pub(crate) file_path: Option<PathBuf>,
     /// Additional information to display about this file, such as
     /// "Renamed from x.js to y.js".
     pub(crate) extra_info: Option<String>,
