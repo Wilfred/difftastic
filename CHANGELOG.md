@@ -4,6 +4,13 @@
 
 Updated Python parser.
 
+### Command Line Interface
+
+Added a `--hyperlink` option (or `DFT_HYPERLINK`) to
+set OSC 8 hyperlinks. It can take a template string
+as parameter, with `{host}`, `{file}` and `{line}`
+variables.
+
 ## 0.72 (released 29th October 2026)
 
 ### Diffing
