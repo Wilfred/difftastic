@@ -50,6 +50,44 @@ fn inline() {
 }
 
 #[test]
+fn inline_shows_hunk_context() {
+    let mut cmd = get_base_command();
+
+    cmd.arg("--display=inline")
+        .arg("sample_files/cli_tests/function_context_1.c")
+        .arg("sample_files/cli_tests/function_context_2.c");
+    cmd.assert()
+        .success()
+        .stdout(predicate::str::contains("int foo(int x)"));
+}
+
+#[test]
+fn merged_hunks_keep_hunk_context() {
+    let mut cmd = get_base_command();
+
+    cmd.arg("sample_files/cli_tests/merged_context_1.c")
+        .arg("sample_files/cli_tests/merged_context_2.c");
+    let context_lines = predicate::str::is_match(r"(?m)^.* --- int foo\(int x\)$")
+        .unwrap()
+        .count(1);
+    cmd.assert().success().stdout(context_lines);
+}
+
+#[test]
+fn json_has_no_hunk_context() {
+    let mut cmd = get_base_command();
+
+    cmd.env("DFT_UNSTABLE", "1")
+        .arg("--display=json")
+        .arg("sample_files/cli_tests/function_context_1.c")
+        .arg("sample_files/cli_tests/function_context_2.c");
+    cmd.assert()
+        .success()
+        .stdout(predicate::str::contains("\"chunks\""))
+        .stdout(predicate::str::contains("\"context\":").not());
+}
+
+#[test]
 fn inline_unchanged_lines_between_changes() {
     let mut cmd = get_base_command();
 

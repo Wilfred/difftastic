@@ -8,9 +8,11 @@ const MAX_DISTANCE: u32 = 4;
 use line_numbers::LineNumber;
 
 use crate::constants::Side;
-use crate::display::context::{add_context, opposite_positions};
+use crate::display::context::{add_context, all_matched_lines_filled, opposite_positions};
 use crate::display::side_by_side::lines_with_novel;
 use crate::hash::{DftHashMap, DftHashSet};
+use crate::hunk_context::HunkContext;
+use crate::lines::split_on_newlines;
 use crate::parse::syntax::{zip_pad_shorter, MatchKind, MatchedPos};
 
 /// A hunk represents a series of modified lines that are displayed
@@ -24,6 +26,9 @@ pub(crate) struct Hunk {
     /// Line pairs that contain modified lines. This does not include
     /// padding, so at least one of the two lines has novel content.
     pub(crate) lines: Vec<(Option<LineNumber>, Option<LineNumber>)>,
+    /// The context to show in the hunk header, computed while the parse trees
+    /// are still available.
+    pub(crate) context: Option<HunkContext>,
 }
 
 impl Hunk {
@@ -66,6 +71,7 @@ impl Hunk {
             novel_lhs: self.novel_lhs.union(&other.novel_lhs).copied().collect(),
             novel_rhs: self.novel_rhs.union(&other.novel_rhs).copied().collect(),
             lines: deduped_lines,
+            context: self.context,
         }
     }
 }
@@ -323,6 +329,7 @@ fn lines_to_hunks(
                 novel_lhs,
                 novel_rhs,
                 lines: current_hunk_lines,
+                context: None,
             });
             current_hunk_lines = vec![line];
         }
@@ -342,6 +349,7 @@ fn lines_to_hunks(
             novel_lhs,
             novel_rhs,
             lines: current_hunk_lines,
+            context: None,
         });
     }
 
@@ -640,6 +648,16 @@ fn either_side_equal(
     false
 }
 
+/// Return the first LHS and RHS line numbers displayed in a hunk, including its
+/// context lines.
+pub(crate) fn first_displayed_lines(
+    aligned_lines: &[(Option<LineNumber>, Option<LineNumber>)],
+) -> (Option<LineNumber>, Option<LineNumber>) {
+    let lhs_min_line_num = aligned_lines.iter().filter_map(|(lhs, _)| *lhs).min();
+    let rhs_min_line_num = aligned_lines.iter().filter_map(|(_, rhs)| *rhs).min();
+    (lhs_min_line_num, rhs_min_line_num)
+}
+
 /// Given a set of matched lines between the LHS and RHS, return the
 /// start and end indexes in `matched_lines` that should be displayed
 /// for `hunk`.
@@ -695,6 +713,46 @@ pub(crate) fn matched_lines_indexes_for_hunk(
     }
 
     (start_i, end_i)
+}
+
+/// Split both sources into lines and compute the full-file alignment shared
+/// by the side-by-side renderer and the hunk context lookup. A trailing
+/// empty line is dropped, so the alignment's line numbers index the
+/// returned vectors.
+pub(crate) fn filled_alignment<'a>(
+    lhs_mps: &[MatchedPos],
+    rhs_mps: &[MatchedPos],
+    lhs_src: &'a str,
+    rhs_src: &'a str,
+) -> (
+    Vec<&'a str>,
+    Vec<&'a str>,
+    Vec<(Option<LineNumber>, Option<LineNumber>)>,
+) {
+    let mut lhs_lines = split_on_newlines(lhs_src).collect::<Vec<_>>();
+    let mut rhs_lines = split_on_newlines(rhs_src).collect::<Vec<_>>();
+    if lhs_lines.last() == Some(&"") && lhs_lines.len() > 1 {
+        lhs_lines.pop();
+    }
+    if rhs_lines.last() == Some(&"") && rhs_lines.len() > 1 {
+        rhs_lines.pop();
+    }
+    let matched = all_matched_lines_filled(lhs_mps, rhs_mps, &lhs_lines, &rhs_lines);
+    (lhs_lines, rhs_lines, matched)
+}
+
+/// The displayed part of the alignment for `hunk`, and the alignment from
+/// its start on, so an ordered caller can advance its cursor.
+pub(crate) fn hunk_display_lines<'a>(
+    aligned: &'a [(Option<LineNumber>, Option<LineNumber>)],
+    hunk: &Hunk,
+    num_context_lines: usize,
+) -> (
+    &'a [(Option<LineNumber>, Option<LineNumber>)],
+    &'a [(Option<LineNumber>, Option<LineNumber>)],
+) {
+    let (start_i, end_i) = matched_lines_indexes_for_hunk(aligned, hunk, num_context_lines);
+    (&aligned[start_i..end_i], &aligned[start_i..])
 }
 
 #[cfg(test)]
@@ -956,6 +1014,7 @@ mod tests {
             novel_lhs,
             novel_rhs,
             lines: vec![(Some(1.into()), Some(1.into()))],
+            context: None,
         };
 
         let res = matched_lines_for_hunk(matched_lines, &hunk);
@@ -987,6 +1046,7 @@ mod tests {
             novel_rhs,
             // LHS and RHS are misaligned
             lines: vec![(Some(1.into()), Some(2.into()))],
+            context: None,
         };
 
         let res = matched_lines_for_hunk(matched_lines, &hunk);
