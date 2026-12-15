@@ -94,6 +94,10 @@ fn is_context_node(kind: &str) -> bool {
             | "enum_specifier"
             // Namespaces.
             | "namespace_definition"
+            // Common Lisp. The grammar keeps `defun` and `lambda` in the
+            // same node kind; the lambda is the one without a
+            // `function_name`.
+            | "defun"
     )
 }
 
@@ -109,6 +113,7 @@ fn is_anonymous_function_node(kind: &str) -> bool {
             | "arrow_function"
             | "func_literal"
             | "closure_expression"
+            | "fun_expression"
             | "lambda"
             | "lambda_expression"
             | "lambda_literal"
@@ -130,14 +135,16 @@ fn is_body_node(kind: &str) -> bool {
             | "compound_statement"
             | "enum_class_body"
             | "function_body"
+            // OCaml's `function` form keeps its cases as direct children.
+            | "match_case"
             | "statements"
     )
 }
 
 /// The child after which a definition's body starts, for the grammars that
 /// keep the body as direct expression children with no field or wrapper:
-/// Julia's `signature` and Emacs Lisp's `parameters`. A definition with a
-/// `body` field needs no boundary.
+/// Julia's `signature`, Emacs Lisp's `parameters` and Common Lisp's
+/// `defun_header`. A definition with a `body` field needs no boundary.
 fn body_boundary<'tree>(node: &tree_sitter::Node<'tree>) -> Option<tree_sitter::Node<'tree>> {
     if node.child_by_field_name("body").is_some() {
         return None;
@@ -153,8 +160,10 @@ fn body_boundary<'tree>(node: &tree_sitter::Node<'tree>) -> Option<tree_sitter::
                 Some("parameters") => boundary = Some(child),
                 _ => {
                     // Julia: the body follows the signature child of
-                    // `function f(x) ... end`.
-                    if child.kind() == "signature" {
+                    // `function f(x) ... end`. Common Lisp: the body follows
+                    // the header child of `(defun f (x) ...)` and
+                    // `(lambda (x) ...)`.
+                    if child.kind() == "signature" || child.kind() == "defun_header" {
                         boundary = Some(child);
                     }
                 }
@@ -500,6 +509,7 @@ fn is_call_node(kind: &str) -> bool {
         kind,
         "call"
             | "call_expression"
+            | "application_expression"
             | "function_call"
             | "function_call_expression"
             | "invocation_expression"
@@ -517,6 +527,13 @@ fn is_call_node(kind: &str) -> bool {
 fn is_anonymous_argument(node: &tree_sitter::Node) -> bool {
     if is_anonymous_function_node(node.kind()) {
         return true;
+    }
+    // OCaml wraps each argument in a parenthesized expression:
+    // `List.map (fun x -> ...) xs`.
+    if node.kind() == "parenthesized_expression" {
+        return node
+            .child_by_field_name("expression")
+            .is_some_and(|expression| is_anonymous_function_node(expression.kind()));
     }
     matches!(node.kind(), "argument" | "value_argument")
         && last_named_child(node).is_some_and(|child| is_anonymous_function_node(child.kind()))
@@ -558,6 +575,22 @@ fn call_argument<'tree>(node: &tree_sitter::Node<'tree>) -> Option<tree_sitter::
             return None;
         }
         return (anonymous_argument_count(&parent) == 1).then_some(parent);
+    }
+    // OCaml keeps each argument in the call's `argument` field,
+    // parenthesized: `List.map (fun x -> ...) xs`. A parenthesized function
+    // in the call's `function` field is the callee, so an immediately
+    // applied one keeps the enclosing context.
+    if parent.kind() == "parenthesized_expression" {
+        let call = parent.parent()?;
+        if !is_call_node(call.kind())
+            || call
+                .child_by_field_name("argument")
+                .map(|argument| argument.id())
+                != Some(parent.id())
+        {
+            return None;
+        }
+        return (anonymous_argument_count(&call) == 1).then_some(call);
     }
     // Swift's trailing closure sits directly in the call suffix.
     if parent.kind() == "call_suffix" {
@@ -1039,6 +1072,55 @@ fn do_block_context(src: &str, node: &tree_sitter::Node) -> Option<String> {
     }
 }
 
+/// The Clojure `fn` form whose body contains the point, as a context: the
+/// signature runs from the form to its parameters, so a hunk in the body
+/// shows `(fn [x]`, and the `#()` reader literal shows `#(`. A form with no
+/// parameter vector, such as the multi-arity `(fn ([x] ...) ...)`, has its
+/// body follow the `fn` symbol, and the signature is `(fn`. The grammar
+/// keeps every form in a `list_lit`, so the `fn` symbol is read from the
+/// first child.
+fn fn_form_context(
+    src: &str,
+    node: &tree_sitter::Node,
+    context_point: tree_sitter::Point,
+) -> Option<String> {
+    let mut cursor = node.walk();
+    let body_start = match node.kind() {
+        // The reader literal `#(+ % 1)`: its values are the body.
+        "anon_fn_lit" => node
+            .named_children(&mut cursor)
+            .next()
+            .map(|value| value.start_byte())?,
+        // The `fn` special form `(fn [x] ...)`. The first child is the `fn`
+        // symbol, and a single-arity form keeps its parameters in a vector
+        // after it.
+        "list_lit" => {
+            let mut children = node.named_children(&mut cursor);
+            let fn_symbol = children.next()?;
+            if fn_symbol.kind() != "sym_lit"
+                || &src[fn_symbol.start_byte()..fn_symbol.end_byte()] != "fn"
+            {
+                return None;
+            }
+            children
+                .find(|child| child.kind() == "vec_lit")
+                .map(|params| params.end_byte())
+                .unwrap_or_else(|| fn_symbol.end_byte())
+        }
+        _ => return None,
+    };
+    if context_point <= node.start_position() || context_point > node.end_position() {
+        return None;
+    }
+    let text = &src[node.start_byte()..body_start];
+    let signature = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if signature.is_empty() {
+        None
+    } else {
+        Some(signature)
+    }
+}
+
 /// The container a declaration defines, when the grammar keeps the name and the
 /// container in one node, as in Zig's `const X = struct { ... }`.
 fn container_declaration<'tree>(
@@ -1095,6 +1177,7 @@ fn find_context_from_cursor(
     let creation = creation_context(src, &node, context_point);
     let macro_sig = macro_context(src, &node, context_point);
     let macro_def = macro_definition_context(src, &node, context_point);
+    let fn_form = fn_form_context(src, &node, context_point);
     // An anonymous function without a name of its own or a naming prefix is
     // not a context: a bare `function()` or `() =>` says less than the
     // enclosing definition, so the enclosing context is kept.
@@ -1120,6 +1203,8 @@ fn find_context_from_cursor(
         context = Some(macro_sig);
     } else if let Some(macro_def) = macro_def {
         context = Some(macro_def);
+    } else if let Some(fn_form) = fn_form {
+        context = Some(fn_form);
     } else if eligible {
         // The grammars name the body with a `body` field; Haskell's class uses
         // `declarations`, Zig's container is a child of the declaration that
@@ -2811,5 +2896,107 @@ int main(int argc, char **argv) {
                 "{language:?}: {src}"
             );
         }
+    }
+
+    #[test]
+    fn test_find_context_ocaml_call_fun() {
+        let src = "let () = List.map (fun x ->\n  x + 1) [1; 2]\n";
+        assert_eq!(
+            context_at(src, Language::OCaml, 1),
+            Some("List.map (fun x ->".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_ocaml_call_function() {
+        let src = "let () = List.iter (function\n  | A -> a) xs\n";
+        assert_eq!(
+            context_at(src, Language::OCaml, 1),
+            Some("List.iter (function |".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_ocaml_call_skips_two_funs() {
+        let src = "let () = fold_left (fun a ->\n  a + 1) (fun b ->\n  b + 2) 0\n";
+        assert_eq!(
+            context_at(src, Language::OCaml, 1),
+            Some("let ()".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_ocaml_applied_fun_keeps_the_enclosing_context() {
+        let src = "let () = (fun x ->\n  x + 1) 3\n";
+        assert_eq!(
+            context_at(src, Language::OCaml, 1),
+            Some("let ()".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_clojure_fn() {
+        let src = "(def f (fn [x]\n  (+ x 1)))\n";
+        assert_eq!(
+            context_at(src, Language::Clojure, 1),
+            Some("(fn [x]".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_clojure_named_fn() {
+        let src = "(fn f [x]\n  x)\n";
+        assert_eq!(
+            context_at(src, Language::Clojure, 1),
+            Some("(fn f [x]".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_clojure_multi_arity_fn() {
+        let src = "(fn ([x]\n  x)\n  ([x y] x))\n";
+        assert_eq!(
+            context_at(src, Language::Clojure, 1),
+            Some("(fn".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_clojure_anon_fn_literal() {
+        let src = "(map #(do\n  (prn %))\n  [1 2 3])\n";
+        assert_eq!(
+            context_at(src, Language::Clojure, 1),
+            Some("#(".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_clojure_fn_skips_the_form_line() {
+        let src = "(map #(do\n  (prn %))\n  [1 2 3])\n";
+        assert_eq!(context_at(src, Language::Clojure, 0), None);
+    }
+
+    #[test]
+    fn test_find_context_common_lisp_lambda() {
+        let src = "(mapcar (lambda (x)\n  (* x 2)) '(1 2 3))\n";
+        assert_eq!(
+            context_at(src, Language::CommonLisp, 1),
+            Some("(lambda (x)".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_common_lisp_defun() {
+        let src = "(defun f (x)\n  (+ x 1))\n";
+        assert_eq!(
+            context_at(src, Language::CommonLisp, 1),
+            Some("(defun f (x)".to_string())
+        );
+    }
+
+    #[test]
+    fn test_find_context_common_lisp_defun_skips_the_header_line() {
+        let src = "(defun f (x)\n  (+ x 1))\n";
+        assert_eq!(context_at(src, Language::CommonLisp, 0), None);
     }
 }
