@@ -168,6 +168,22 @@ fn out_of_order_hunk_doesnt_crash() {
 }
 
 #[test]
+fn mojo_structural_diff() {
+    let mut cmd = get_base_command();
+
+    cmd.arg("--color=never")
+        .arg("sample_files/mojo_1.mojo")
+        .arg("sample_files/mojo_2.mojo");
+
+    // The header names the detected language, and the novel
+    // `raises` keyword should be shown.
+    cmd.assert()
+        .success()
+        .stdout(predicate::str::contains("Mojo"))
+        .stdout(predicate::str::contains("raises"));
+}
+
+#[test]
 fn makefile_text_as_atom() {
     let mut cmd = get_base_command();
 

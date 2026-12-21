@@ -265,6 +265,7 @@ dependencies = [
  "tree-sitter-language",
  "tree-sitter-lua",
  "tree-sitter-make",
+ "tree-sitter-mojo",
  "tree-sitter-newick",
  "tree-sitter-nix",
  "tree-sitter-objc",
@@ -1215,6 +1216,16 @@ name = "tree-sitter-make"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c5998dc7cbcbdab19fae8aefef982bf2d6544513d8d2e69cc44aec4c63810104"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-mojo"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ba63742e2e710886c9d74c4ae38a7f5d8e32e0a2cb542913fb661355d43d9c19"
 dependencies = [
  "cc",
  "tree-sitter-language",
