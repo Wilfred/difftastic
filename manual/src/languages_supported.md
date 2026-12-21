@@ -66,6 +66,7 @@ with `difft --list-languages`.
 n| HCL      | [tree-sitter-grammars/tree-sitter-hcl](https://github.com/tree-sitter-grammars/tree-sitter-hcl)   |
 | HTML     | [tree-sitter/tree-sitter-html](https://github.com/tree-sitter/tree-sitter-html)                   |
 | JSON     | [tree-sitter/tree-sitter-json](https://github.com/tree-sitter/tree-sitter-json)                   |
+| KSON     | [elviskahoro/zed-kson](https://github.com/elviskahoro/zed-kson/tree-sitter-kson) (vendored)      |
 | LaTeX    | [latex-lsp/tree-sitter-latex](https://github.com/latex-lsp/tree-sitter-latex)                     |
 | Newick   | [delehef/tree-sitter-newick](https://github.com/delehef/tree-sitter-newick)                       |
 | Proto    | [coder3101/tree-sitter-proto](https://github.com/coder3101/tree-sitter-proto)                     |
