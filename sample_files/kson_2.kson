@@ -1,0 +1,17 @@
+person:
+  name: 'Leonardo Bonacci'
+  nickname: Fib
+  favorite_numbers:
+    - - 0
+      - 1
+      - 2
+      =
+    - 21
+  pets: [cat, dog]
+  config: {
+    enabled: false
+    retries: 3
+  }
+  script: %kotlin
+    fun fib(n: Int): Int = if (n < 2) n else fib(n - 2)
+    %%
