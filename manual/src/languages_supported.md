@@ -37,6 +37,7 @@ with `difft --list-languages`.
 | Kotlin          | [ast-grep/tree-sitter-kotlin](https://github.com/ast-grep/tree-sitter-kotlin)                                   |
 | Lua             | [tree-sitter-grammars/tree-sitter-lua](https://github.com/tree-sitter-grammars/tree-sitter-lua)                 |
 | Make            | [tree-sitter-grammars/tree-sitter-make](https://github.com/tree-sitter-grammars/tree-sitter-make)               |
+| Mojo            | [forfudan/tree-sitter-mojo](https://github.com/forfudan/tree-sitter-mojo)                                         |
 | Nix             | [nix-community/tree-sitter-nix](https://github.com/nix-community/tree-sitter-nix)                               |
 | Objective-C     | [amaanq/tree-sitter-objc](https://github.com/amaanq/tree-sitter-objc)                                           |
 | OCaml           | [tree-sitter/tree-sitter-ocaml](https://github.com/tree-sitter/tree-sitter-ocaml)                               |

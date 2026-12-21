@@ -54,6 +54,7 @@ pub(crate) enum Language {
     LaTeX,
     Lua,
     Make,
+    Mojo,
     Newick,
     Nix,
     ObjC,
@@ -153,6 +154,7 @@ pub(crate) fn language_name(language: Language) -> &'static str {
         LaTeX => "LaTeX",
         Lua => "Lua",
         Make => "Make",
+        Mojo => "Mojo",
         Newick => "Newick",
         Nix => "Nix",
         ObjC => "Objective-C",
@@ -350,6 +352,7 @@ pub(crate) fn language_globs(language: Language) -> Vec<glob::Pattern> {
             "makefile.sco",
             "mkfile",
         ],
+        Mojo => &["*.mojo", "*.🔥"],
         Newick => &["*.nhx", "*.nwk", "*.nh"],
         Nix => &["*.nix"],
         ObjC => &["*.m"],
@@ -549,6 +552,7 @@ fn from_emacs_mode_header(src: &str) -> Option<Language> {
             "java" => Java,
             "js" | "js2" => JavaScript,
             "lisp" => CommonLisp,
+            "mojo" => Mojo,
             "nxml" => Xml,
             "objc" => ObjC,
             "perl" => Perl,
@@ -597,6 +601,7 @@ fn from_shebang(src: &str) -> Option<Language> {
                     "runghc" | "runhaskell" | "runhugs" => return Some(Haskell),
                     "chakra" | "d8" | "gjs" | "js" | "node" | "nodejs" | "qjs" | "rhino" | "v8"
                     | "v8-shell" => return Some(JavaScript),
+                    "mojo" => return Some(Mojo),
                     "ocaml" | "ocamlrun" | "ocamlscript" => return Some(OCaml),
                     "perl" => return Some(Perl),
                     "python" | "python2" | "python3" => return Some(Python),
@@ -641,6 +646,12 @@ mod tests {
     fn test_guess_by_extension() {
         let path = Path::new("foo.el");
         assert_eq!(guess(path, "", &[]), Some(EmacsLisp));
+    }
+
+    #[test]
+    fn test_guess_mojo_extension() {
+        let path = Path::new("foo.mojo");
+        assert_eq!(guess(path, "", &[]), Some(Mojo));
     }
 
     #[test]
