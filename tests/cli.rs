@@ -167,6 +167,20 @@ fn out_of_order_hunk_doesnt_crash() {
     cmd.assert().success().stdout(predicate_fn);
 }
 
+/// String atoms that start with a newline (e.g. Dockerfile heredocs)
+/// shouldn't produce positions beyond the end of the file.
+#[test]
+fn string_atom_with_leading_newline_doesnt_crash() {
+    let mut cmd = get_base_command();
+
+    cmd.arg("--color=never")
+        .arg("sample_files/cli_tests/heredoc_1.dockerfile")
+        .arg("sample_files/cli_tests/heredoc_2.dockerfile");
+
+    let predicate_fn = predicate::str::contains("idk.right");
+    cmd.assert().success().stdout(predicate_fn);
+}
+
 #[test]
 fn makefile_text_as_atom() {
     let mut cmd = get_base_command();
