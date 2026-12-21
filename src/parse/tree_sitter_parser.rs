@@ -87,6 +87,7 @@ type TreeSitterNodeName = &'static str;
 
 extern "C" {
     fn tree_sitter_janet_simple() -> ts::Language;
+    fn tree_sitter_kson() -> ts::Language;
     fn tree_sitter_latex() -> ts::Language;
 }
 
@@ -740,6 +741,29 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 ],
                 highlight_query: ts::Query::new(&language, tree_sitter_kotlin_sg::HIGHLIGHTS_QUERY)
                     .unwrap(),
+                sub_languages: vec![],
+            }
+        }
+        Kson => {
+            let language = unsafe { tree_sitter_kson() };
+            TreeSitterConfig {
+                language: language.clone(),
+                // Embed blocks are free-form text, so diff them as
+                // atoms rather than structurally.
+                atom_nodes: [
+                    "double_quoted_string",
+                    "single_quoted_string",
+                    "embed_block",
+                ]
+                .into_iter()
+                .collect(),
+                delimiter_tokens: vec![("{", "}"), ("[", "]"), ("<", ">")],
+                ignore_trailing_tokens: vec![("delimited_object", ","), ("bracket_list", ",")],
+                highlight_query: ts::Query::new(
+                    &language,
+                    include_str!("../../vendored_parsers/highlights/kson.scm"),
+                )
+                .unwrap(),
                 sub_languages: vec![],
             }
         }
