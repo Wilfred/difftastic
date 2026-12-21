@@ -795,6 +795,34 @@ fn build_config(language: guess::Language) -> TreeSitterConfig {
                 }],
             }
         }
+        Mojo => {
+            let language_fn = tree_sitter_mojo::LANGUAGE;
+            let language = tree_sitter::Language::new(language_fn);
+
+            TreeSitterConfig {
+                language: language.clone(),
+                atom_nodes: ["string", "concatenated_string", "t_string"]
+                    .into_iter()
+                    .collect(),
+                delimiter_tokens: vec![("(", ")"), ("[", "]"), ("{", "}")],
+                ignore_trailing_tokens: vec![
+                    ("dictionary", ","),
+                    ("list", ","),
+                    ("set", ","),
+                    // Deliberately not considering tuple, to avoid
+                    // treating (1) and (1,) as equivalent.
+                    ("argument_list", ","),
+                    ("parameters", ","),
+                    ("import_from_statement", ","),
+                ],
+                highlight_query: ts::Query::new(
+                    &language,
+                    include_str!("../../vendored_parsers/highlights/mojo.scm"),
+                )
+                .unwrap(),
+                sub_languages: vec![],
+            }
+        }
         Newick => {
             let language_fn = tree_sitter_newick::LANGUAGE;
             let language = tree_sitter::Language::new(language_fn);

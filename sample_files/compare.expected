@@ -160,6 +160,9 @@ sample_files/metadata_1.clj sample_files/metadata_2.clj
 sample_files/modules_1.ml sample_files/modules_2.ml
 07e1872e32f8c11e4c3bb7ae3b3fe22f  -
 
+sample_files/mojo_1.mojo sample_files/mojo_2.mojo
+db67109fb321b24ef9f8278f6ff29c34  -
+
 sample_files/multibyte_1.py sample_files/multibyte_2.py
 eb1eef8be0f08b07ad79bd8ca328e2e5  -
 
