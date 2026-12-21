@@ -26,7 +26,7 @@ their syntax, not line-by-line. Difftastic produces accurate diffs
 that are easier for humans to read.
 
 OPTIONS
--------
+=======
 
 **\-\-background** _BACKGROUND_
 
@@ -45,7 +45,7 @@ OPTIONS
 
 : When to use color output.
 
-**\-\-context** _LINES_
+**-c, \-\-context** _LINES_
 
 : The number of contextual lines to show around changed lines.
 
@@ -90,7 +90,9 @@ OPTIONS
 : Associate this glob pattern with this language, overriding normal language detection.
   For example:
 
-    $ difft \-\-override='*.c:C++' old.c new.c
+    ```
+    $ difft --override='*.c:C++' old.c new.c
+    ```
 
     See **\-\-list-languages** for the list of language names. Language names are matched case
     insensitively. Overrides may also specify the language _"text"_ to treat a file as plain
@@ -98,16 +100,44 @@ OPTIONS
 
     This argument may be given more than once. For example:
 
-    $ difft \-\-override='CustomFile:json' \-\-override='*.c:text' old.c new.c
+    ```
+    $ difft --override='CustomFile:json' --override='*.c:text' old.c new.c
+    ```
 
     To configure multiple overrides using environment variables, difftastic also accepts
     **DFT_OVERRIDE_1** up to **DFT_OVERRIDE_9**.
 
+    ```
     $ export DFT_OVERRIDE='CustomFile:json'
     $ export DFT_OVERRIDE_1='*.c:text'
     $ export DFT_OVERRIDE_2='*.js:javascript jsx'
+    ```
 
     When multiple overrides are specified, the first matching override wins.
+
+**\-\-override-binary** _GLOB_
+
+: Always treat file names matching this glob as binary files, ignoring the default
+  heuristics for binary detection. For example:
+
+    ```
+    $ difft --override-binary='*.gz' old.gz new.gz
+    ```
+
+    This argument may be given more than once. For example:
+
+    ```
+    $ difft --override-binary='*.gz' --override-binary='foo.pickle' old.gz new.gz
+    ```
+
+    To configure multiple overrides using environment variables, difftastic also accepts
+    **DFT_OVERRIDE_BINARY_1** up to **DFT_OVERRIDE_BINARY_9**.
+
+    ```
+    $ export DFT_OVERRIDE_BINARY='*.gz'
+    $ export DFT_OVERRIDE_BINARY_1='*.bz2'
+    $ export DFT_OVERRIDE_BINARY_2='foo.pickle'
+    ```
 
 **\-\-parse-error-limit** _LIMIT_
 
@@ -124,7 +154,7 @@ OPTIONS
 **\-\-strip-cr**
 
 : Remove any carriage return characters before diffing. This can be helpful when dealing
-  with files on Windows that contain CRLF, i.e. **\r\n**.
+  with files on Windows that contain CRLF, i.e. `\r\n`.
 
 **\-\-syntax-highlight** _on/off_
 
@@ -144,11 +174,16 @@ OPTIONS
   detect the terminal width.
 
 DEBUG OPTIONS
--------------
+=============
 
 **\-\-dump-syntax** _PATH_
 
 : Parse a single file with tree-sitter and display the difftastic syntax tree.
+
+**\-\-dump-syntax-dot** _PATH_
+
+: Parse a single file with tree-sitter and display the difftastic syntax tree, as a
+  DOT graph.
 
 **\-\-dump-ts** _PATH_
 

@@ -93,7 +93,9 @@ fn fill_between(
     zip_pad_shorter(&lhs_lines, &rhs_lines)
 }
 
-fn extract_lines(hunk: &Hunk) -> Vec<(Option<LineNumber>, Option<LineNumber>)> {
+/// Return `hunk.lines` with any unchanged lines that fall
+/// between changed lines on the same side.
+pub(crate) fn extract_lines(hunk: &Hunk) -> Vec<(Option<LineNumber>, Option<LineNumber>)> {
     let mut min_lhs = None;
     let mut min_rhs = None;
     let mut max_lhs = None;
@@ -435,7 +437,7 @@ fn novel_section_in_order(
 /// displaying.
 ///
 /// Since novel positions don't have a corresponding opposite
-/// position, use the last opposite matched position to decide
+/// position, use the previous opposite matched position to decide
 /// ordering.
 fn sorted_novel_positions(
     lhs_mps: &[MatchedPos],
@@ -532,25 +534,33 @@ fn sorted_novel_positions(
     res
 }
 
+/// Find the line opposite to `line`, but after `prev_opposite`.
+///
+/// Note that there may be multiple lines opposite to `line`,
+/// especially when reformatting causes a single line of code to be
+/// split over multiple lines.
 fn next_opposite(
     line: LineNumber,
     opposites: &DftHashMap<LineNumber, DftHashSet<LineNumber>>,
     prev_opposite: Option<LineNumber>,
 ) -> Option<LineNumber> {
-    opposites.get(&line).and_then(|lines_set| {
-        let mut lines: Vec<LineNumber> = lines_set.iter().copied().collect();
-        lines.sort_unstable();
+    let lines_set = opposites.get(&line)?;
 
-        lines.into_iter().find(|ln| {
-            if let Some(prev_opposite) = prev_opposite {
-                *ln > prev_opposite
-            } else {
-                true
-            }
-        })
+    let mut lines: Vec<LineNumber> = lines_set.iter().copied().collect();
+    lines.sort_unstable();
+
+    lines.into_iter().find(|ln| match prev_opposite {
+        Some(prev_opposite) => *ln > prev_opposite,
+        None => true,
     })
 }
 
+/// Find all the lines containing novel items, so these lines need to
+/// be displayed in the diff.
+///
+/// If they have a corresponding opposite line (e.g. the line contains
+/// both novel and unchanged tokens), include the opposite line in the
+/// tuple.
 fn matched_novel_lines(
     lhs_mps: &[MatchedPos],
     rhs_mps: &[MatchedPos],
@@ -573,15 +583,13 @@ fn matched_novel_lines(
                     true
                 };
                 if should_append {
-                    let opposite = next_opposite(self_line, &opposite_to_lhs, highest_rhs);
-                    lines.push((Some(self_line), opposite));
+                    let opposite_line = next_opposite(self_line, &opposite_to_lhs, highest_rhs);
+                    lines.push((Some(self_line), opposite_line));
                     highest_lhs = Some(self_line);
-                    // Also update highest_rhs if we used an RHS line as opposite,
-                    // to prevent that RHS line from being added again when processed.
-                    if let Some(opp) = opposite {
-                        if highest_rhs.map_or(true, |h| opp > h) {
-                            highest_rhs = Some(opp);
-                        }
+
+                    // Ensure we don't repeat the opposite line.
+                    if opposite_line.is_some() {
+                        highest_rhs = opposite_line;
                     }
                 }
             }
@@ -592,15 +600,13 @@ fn matched_novel_lines(
                     true
                 };
                 if should_append {
-                    let opposite = next_opposite(self_line, &opposite_to_rhs, highest_lhs);
-                    lines.push((opposite, Some(self_line)));
+                    let opposite_line = next_opposite(self_line, &opposite_to_rhs, highest_lhs);
+                    lines.push((opposite_line, Some(self_line)));
                     highest_rhs = Some(self_line);
-                    // Also update highest_lhs if we used an LHS line as opposite,
-                    // to prevent that LHS line from being added again when processed.
-                    if let Some(opp) = opposite {
-                        if highest_lhs.map_or(true, |h| opp > h) {
-                            highest_lhs = Some(opp);
-                        }
+
+                    // Ensure we don't repeat the opposite line.
+                    if opposite_line.is_some() {
+                        highest_lhs = opposite_line;
                     }
                 }
             }
@@ -800,6 +806,133 @@ mod tests {
         let hunks = matched_pos_to_hunks(&lhs_mps, &rhs_mps);
         assert_eq!(hunks.len(), 1);
         assert_eq!(hunks[0].lines, vec![(Some(0.into()), Some(0.into()))]);
+    }
+
+    #[test]
+    fn test_matched_novel_lines_opposite_already_paired() {
+        // RHS line 0 has unchanged tokens on LHS lines 0 and 2. Once
+        // it's paired with LHS line 0, it shouldn't be paired again
+        // with LHS line 2, as that would skip the novel LHS line 1.
+        let lhs_mps = [
+            MatchedPos {
+                kind: MatchKind::Novel {
+                    highlight: TokenKind::Delimiter,
+                },
+                pos: SingleLineSpan {
+                    line: 0.into(),
+                    start_col: 0,
+                    end_col: 1,
+                },
+            },
+            MatchedPos {
+                kind: MatchKind::UnchangedToken {
+                    highlight: TokenKind::Delimiter,
+                    self_pos: vec![SingleLineSpan {
+                        line: 0.into(),
+                        start_col: 2,
+                        end_col: 3,
+                    }],
+                    opposite_pos: vec![SingleLineSpan {
+                        line: 0.into(),
+                        start_col: 2,
+                        end_col: 3,
+                    }],
+                },
+                pos: SingleLineSpan {
+                    line: 0.into(),
+                    start_col: 2,
+                    end_col: 3,
+                },
+            },
+            MatchedPos {
+                kind: MatchKind::Novel {
+                    highlight: TokenKind::Delimiter,
+                },
+                pos: SingleLineSpan {
+                    line: 1.into(),
+                    start_col: 0,
+                    end_col: 1,
+                },
+            },
+            MatchedPos {
+                kind: MatchKind::UnchangedToken {
+                    highlight: TokenKind::Delimiter,
+                    self_pos: vec![SingleLineSpan {
+                        line: 2.into(),
+                        start_col: 0,
+                        end_col: 1,
+                    }],
+                    opposite_pos: vec![SingleLineSpan {
+                        line: 0.into(),
+                        start_col: 4,
+                        end_col: 5,
+                    }],
+                },
+                pos: SingleLineSpan {
+                    line: 2.into(),
+                    start_col: 0,
+                    end_col: 1,
+                },
+            },
+        ];
+
+        let rhs_mps = [
+            MatchedPos {
+                kind: MatchKind::Novel {
+                    highlight: TokenKind::Delimiter,
+                },
+                pos: SingleLineSpan {
+                    line: 0.into(),
+                    start_col: 0,
+                    end_col: 1,
+                },
+            },
+            MatchedPos {
+                kind: MatchKind::UnchangedToken {
+                    highlight: TokenKind::Delimiter,
+                    self_pos: vec![SingleLineSpan {
+                        line: 0.into(),
+                        start_col: 2,
+                        end_col: 3,
+                    }],
+                    opposite_pos: vec![SingleLineSpan {
+                        line: 0.into(),
+                        start_col: 2,
+                        end_col: 3,
+                    }],
+                },
+                pos: SingleLineSpan {
+                    line: 0.into(),
+                    start_col: 2,
+                    end_col: 3,
+                },
+            },
+            MatchedPos {
+                kind: MatchKind::UnchangedToken {
+                    highlight: TokenKind::Delimiter,
+                    self_pos: vec![SingleLineSpan {
+                        line: 0.into(),
+                        start_col: 4,
+                        end_col: 5,
+                    }],
+                    opposite_pos: vec![SingleLineSpan {
+                        line: 2.into(),
+                        start_col: 0,
+                        end_col: 1,
+                    }],
+                },
+                pos: SingleLineSpan {
+                    line: 0.into(),
+                    start_col: 4,
+                    end_col: 5,
+                },
+            },
+        ];
+
+        assert_eq!(
+            matched_novel_lines(&lhs_mps, &rhs_mps),
+            vec![(Some(0.into()), Some(0.into())), (Some(1.into()), None)]
+        );
     }
 
     fn matched_lines_for_hunk<'a>(
