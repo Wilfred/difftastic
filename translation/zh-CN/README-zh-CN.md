@@ -1,7 +1,8 @@
 <p align="center">
   <a href="#readme"><img src="/img/logo.png" alt="it's difftastic!"/></a>
   <br>
-  <a href="http://difftastic.wilfred.me.uk/"><img src="https://img.shields.io/badge/manual-mdBook-brightgreen?style=flat-square" alt="manual"></a>
+  <a href="https://difftastic.wilfred.me.uk/introduction.html"><img src="https://img.shields.io/badge/manual-en-brightgreen?style=flat-square" alt="English manual"></a>
+  <a href="https://difftastic.wilfred.me.uk/zh-CN/"><img src="https://img.shields.io/badge/manual-zh--CN-brightgreen?style=flat-square" alt="Chinese manual"></a>
   <a href="https://crates.io/crates/difftastic"><img src="https://img.shields.io/crates/v/difftastic.svg?style=flat-square" alt="crates.io"></a>
   <a href="https://codecov.io/gh/Wilfred/difftastic"><img src="https://img.shields.io/codecov/c/github/Wilfred/difftastic?style=flat-square&token=dZzAZtQT2S" alt="codecov.io"></a>
 </p>
@@ -68,13 +69,12 @@ Difftastic 会解析你的代码，会去理解什么是空格、什么具有意
 
 ### Difftastic 能否与我最喜欢的工具整合？
 
-可能不会，但 Difftastic 还很年轻，会去考虑为你最喜欢的工具写一个插件，写好我会在 README 中链接它！
+可能不会。Difftastic 还很年轻，欢迎为你最喜欢的工具编写插件，我会在 README 中附上链接！
 
 ## 许可证
 
 Difftastic 是一个基于 MIT 许可证的开源软件，更多信息详见 LICENSE。
 
-这个存储库的 `vendored_parsers/` 目录下还包括在
-其他作者的树状分析器。这些都基于 MIT 许可证和 Apache 许可证开源。更多细节见 `vendored_parsers/*/LICENSE`。
+这个存储库的 `vendored_parsers/` 目录下还包含其他作者编写的 tree-sitter 解析器。这些都基于 MIT 许可证和 Apache 许可证开源。更多细节见 `vendored_parsers/*/LICENSE`。
 
 除在文件头特殊说明外，`sample_files/` 中的文件也采用 MIT 许可证。
