@@ -5,7 +5,9 @@ use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
 
 use crate::display::context::{all_matched_lines_filled, opposite_positions};
-use crate::display::hunks::{matched_lines_indexes_for_hunk, matched_pos_to_hunks, merge_adjacent};
+use crate::display::hunks::{
+    matched_lines_indexes_for_hunks, matched_pos_to_hunks, merge_adjacent,
+};
 use crate::display::side_by_side::lines_with_novel;
 use crate::lines::MaxLine;
 use crate::parse::syntax::{self, MatchedPos, StringKind};
@@ -116,13 +118,10 @@ impl<'f> From<&'f DiffResult> for File<'f> {
                     .map(|(lhs, rhs)| (lhs.map(|l| l.0), rhs.map(|l| l.0)))
                     .collect();
 
-                let matched_lines = &matched_lines[..];
-
                 let mut chunks = Vec::with_capacity(hunks.len());
-                for hunk in &hunks {
+                for (start_i, end_i) in matched_lines_indexes_for_hunks(&matched_lines, &hunks, 0) {
                     let mut lines = BTreeMap::new();
 
-                    let (start_i, end_i) = matched_lines_indexes_for_hunk(matched_lines, hunk, 0);
                     let aligned_lines = &matched_lines[start_i..end_i];
 
                     for (lhs_line_num, rhs_line_num) in aligned_lines {

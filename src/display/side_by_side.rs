@@ -7,7 +7,7 @@ use owo_colors::{OwoColorize, Style};
 
 use crate::constants::Side;
 use crate::display::context::all_matched_lines_filled;
-use crate::display::hunks::{matched_lines_indexes_for_hunk, Hunk};
+use crate::display::hunks::{matched_lines_indexes_for_hunks, Hunk};
 use crate::display::style::{
     self, apply_colors, apply_line_number_color, color_positions, novel_style, replace_tabs,
     split_and_apply, width_respecting_tabs, BackgroundColor,
@@ -552,18 +552,17 @@ pub(crate) fn print(
     }
 
     let matched_lines = all_matched_lines_filled(lhs_mps, rhs_mps, &lhs_lines, &rhs_lines);
-    let matched_lines_to_print = &matched_lines[..];
+    let hunk_indexes = matched_lines_indexes_for_hunks(
+        &matched_lines,
+        hunks,
+        display_options.num_context_lines as usize,
+    );
 
     let mut lhs_max_visible_line = 1.into();
     let mut rhs_max_visible_line = 1.into();
 
-    if let Some(hunk) = hunks.last() {
-        let (start_i, end_i) = matched_lines_indexes_for_hunk(
-            matched_lines_to_print,
-            hunk,
-            display_options.num_context_lines as usize,
-        );
-        let aligned_lines = &matched_lines_to_print[start_i..end_i];
+    if let Some((start_i, end_i)) = hunk_indexes.last().copied() {
+        let aligned_lines = &matched_lines[start_i..end_i];
 
         for (lhs_line_num, rhs_line_num) in aligned_lines.iter().rev() {
             if let Some(lhs_line_num) = *lhs_line_num {
@@ -601,7 +600,7 @@ pub(crate) fn print(
         rhs_content_max_width,
     );
 
-    for (i, hunk) in hunks.iter().enumerate() {
+    for (i, (hunk, (start_i, end_i))) in hunks.iter().zip(hunk_indexes).enumerate() {
         println!(
             "{}",
             style::header(
@@ -614,12 +613,7 @@ pub(crate) fn print(
             )
         );
 
-        let (start_i, end_i) = matched_lines_indexes_for_hunk(
-            matched_lines_to_print,
-            hunk,
-            display_options.num_context_lines as usize,
-        );
-        let aligned_lines = &matched_lines_to_print[start_i..end_i];
+        let aligned_lines = &matched_lines[start_i..end_i];
 
         let no_lhs_changes = hunk.novel_lhs.is_empty();
         let no_rhs_changes = hunk.novel_rhs.is_empty();

@@ -620,81 +620,59 @@ pub(crate) fn matched_pos_to_hunks(lhs_mps: &[MatchedPos], rhs_mps: &[MatchedPos
     lines_to_hunks(&matched_novel_lines(lhs_mps, rhs_mps), lhs_mps, rhs_mps)
 }
 
-fn either_side_equal(
-    x: &(Option<LineNumber>, Option<LineNumber>),
-    y: &(Option<LineNumber>, Option<LineNumber>),
-) -> bool {
-    let (lhs_x, rhs_x) = x;
-    let (lhs_y, rhs_y) = y;
-    if let (Some(lhs_x), Some(lhs_y)) = (lhs_x, lhs_y) {
-        if lhs_x == lhs_y {
-            return true;
-        }
-    }
-    if let (Some(rhs_x), Some(rhs_y)) = (rhs_x, rhs_y) {
-        if rhs_x == rhs_y {
-            return true;
-        }
-    }
-
-    false
-}
-
 /// Given a set of matched lines between the LHS and RHS, return the
 /// start and end indexes in `matched_lines` that should be displayed
-/// for `hunk`.
-pub(crate) fn matched_lines_indexes_for_hunk(
+/// for each hunk.
+pub(crate) fn matched_lines_indexes_for_hunks(
     matched_lines: &[(Option<LineNumber>, Option<LineNumber>)],
-    hunk: &Hunk,
+    hunks: &[Hunk],
     num_context_lines: usize,
-) -> (usize, usize) {
-    let mut hunk_lhs_novel = hunk.novel_lhs.iter().copied().collect::<Vec<_>>();
-    hunk_lhs_novel.sort();
-
-    let mut hunk_rhs_novel = hunk.novel_rhs.iter().copied().collect::<Vec<_>>();
-    hunk_rhs_novel.sort();
-
-    let hunk_smallest = (
-        hunk_lhs_novel.first().copied(),
-        hunk_rhs_novel.first().copied(),
-    );
-    let hunk_largest = (
-        hunk_lhs_novel.last().copied(),
-        hunk_rhs_novel.last().copied(),
-    );
-
-    // TODO: Use binary search instead.
-    let mut start_i = None;
-    for (i, matched_line) in matched_lines.iter().enumerate() {
-        if either_side_equal(matched_line, &hunk_smallest) {
-            start_i = Some(i);
-            break;
+) -> Vec<(usize, usize)> {
+    // The first and last index in `matched_lines` of each line number.
+    let mut lhs_indexes: DftHashMap<LineNumber, (usize, usize)> = DftHashMap::default();
+    let mut rhs_indexes: DftHashMap<LineNumber, (usize, usize)> = DftHashMap::default();
+    for (i, (lhs_line, rhs_line)) in matched_lines.iter().enumerate() {
+        if let Some(lhs_line) = lhs_line {
+            lhs_indexes.entry(*lhs_line).or_insert((i, i)).1 = i;
+        }
+        if let Some(rhs_line) = rhs_line {
+            rhs_indexes.entry(*rhs_line).or_insert((i, i)).1 = i;
         }
     }
 
-    let mut end_i = None;
-    for (i, matched_line) in matched_lines.iter().enumerate().rev() {
-        if either_side_equal(matched_line, &hunk_largest) {
-            end_i = Some(i + 1);
-            break;
-        }
-    }
+    hunks
+        .iter()
+        .map(|hunk| {
+            let lhs_smallest = hunk.novel_lhs.iter().min();
+            let rhs_smallest = hunk.novel_rhs.iter().min();
+            let start_i = [
+                lhs_smallest.and_then(|line| lhs_indexes.get(line)),
+                rhs_smallest.and_then(|line| rhs_indexes.get(line)),
+            ]
+            .into_iter()
+            .flatten()
+            .map(|(first_i, _)| *first_i)
+            .min()
+            .expect("Hunk lines should be present in matched lines");
 
-    let mut start_i = start_i.expect("Hunk lines should be present in matched lines");
-    let mut end_i = end_i.expect("Hunk lines should be present in matched lines");
-    if start_i >= num_context_lines {
-        start_i -= num_context_lines;
-    } else {
-        start_i = 0;
-    }
+            let lhs_largest = hunk.novel_lhs.iter().max();
+            let rhs_largest = hunk.novel_rhs.iter().max();
+            let end_i = [
+                lhs_largest.and_then(|line| lhs_indexes.get(line)),
+                rhs_largest.and_then(|line| rhs_indexes.get(line)),
+            ]
+            .into_iter()
+            .flatten()
+            .map(|(_, last_i)| *last_i + 1)
+            .max()
+            .expect("Hunk lines should be present in matched lines");
 
-    if end_i + num_context_lines < matched_lines.len() {
-        end_i += num_context_lines
-    } else {
-        end_i = matched_lines.len();
-    }
-
-    (start_i, end_i)
+            (
+                start_i.saturating_sub(num_context_lines),
+                (end_i + num_context_lines).min(matched_lines.len()),
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -938,7 +916,8 @@ mod tests {
         matched_lines: &'a [(Option<LineNumber>, Option<LineNumber>)],
         hunk: &Hunk,
     ) -> &'a [(Option<LineNumber>, Option<LineNumber>)] {
-        let (start_i, end_i) = matched_lines_indexes_for_hunk(matched_lines, hunk, 3);
+        let (start_i, end_i) =
+            matched_lines_indexes_for_hunks(matched_lines, std::slice::from_ref(hunk), 3)[0];
         &matched_lines[start_i..end_i]
     }
 
@@ -1003,6 +982,40 @@ mod tests {
                 (Some(4.into()), Some(4.into())),
                 (Some(5.into()), Some(5.into())),
             ]
+        );
+    }
+
+    #[test]
+    fn test_matched_lines_indexes_for_hunks_out_of_order() {
+        let matched_lines = &[
+            (Some(0.into()), Some(0.into())),
+            (None, Some(1.into())),
+            (None, Some(2.into())),
+            (Some(1.into()), Some(3.into())),
+            (Some(2.into()), None),
+            (Some(3.into()), Some(4.into())),
+        ];
+
+        let lhs_hunk = Hunk {
+            novel_lhs: DftHashSet::from_iter([2.into()]),
+            novel_rhs: DftHashSet::default(),
+            lines: vec![(Some(2.into()), None)],
+        };
+        let rhs_hunk = Hunk {
+            novel_lhs: DftHashSet::default(),
+            novel_rhs: DftHashSet::from_iter([1.into(), 2.into()]),
+            lines: vec![(None, Some(1.into())), (None, Some(2.into()))],
+        };
+        let hunks = [lhs_hunk, rhs_hunk];
+
+        assert_eq!(
+            matched_lines_indexes_for_hunks(matched_lines, &hunks, 0),
+            vec![(4, 5), (1, 3)]
+        );
+        // Context is clamped to the bounds of `matched_lines`.
+        assert_eq!(
+            matched_lines_indexes_for_hunks(matched_lines, &hunks, 2),
+            vec![(2, 6), (0, 5)]
         );
     }
 }
