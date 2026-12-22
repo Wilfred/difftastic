@@ -167,6 +167,21 @@ fn out_of_order_hunk_doesnt_crash() {
     cmd.assert().success().stdout(predicate_fn);
 }
 
+/// Regression test for https://github.com/Wilfred/difftastic/issues/770.
+#[test]
+fn json_out_of_order_hunks_doesnt_crash() {
+    let mut cmd = get_base_command();
+
+    cmd.env("DFT_UNSTABLE", "yes")
+        .arg("--display=json")
+        .arg("sample_files/displaypanic_a_1.txt")
+        .arg("sample_files/displaypanic_a_2.txt");
+
+    // Only the last hunk contains this line.
+    let predicate_fn = predicate::str::contains("exit_error");
+    cmd.assert().success().stdout(predicate_fn);
+}
+
 #[test]
 fn makefile_text_as_atom() {
     let mut cmd = get_base_command();
