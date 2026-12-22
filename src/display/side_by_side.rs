@@ -620,11 +620,6 @@ pub(crate) fn print(
             display_options.num_context_lines as usize,
         );
         let aligned_lines = &matched_lines_to_print[start_i..end_i];
-        // Note: We previously sliced matched_lines_to_print here as an
-        // optimization, assuming hunks appear in order. However, hunks
-        // from matched_novel_lines may not be strictly ordered by their
-        // position in matched_lines when there are interleaved LHS-only
-        // and RHS-only novel sections. See issue #770.
 
         let no_lhs_changes = hunk.novel_lhs.is_empty();
         let no_rhs_changes = hunk.novel_rhs.is_empty();
