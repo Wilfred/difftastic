@@ -1040,18 +1040,8 @@ mod tests {
     /// matched_lines_indexes_for_hunk panic.
     #[test]
     fn test_no_empty_novel_hunks() {
-        let lhs_mps = vec![
-            unchanged(0, 0),
-            novel(10),
-            novel(11),
-            unchanged(15, 10),
-        ];
-        let rhs_mps = vec![
-            unchanged(0, 0),
-            novel(3),
-            novel(4),
-            unchanged(10, 15),
-        ];
+        let lhs_mps = vec![unchanged(0, 0), novel(10), novel(11), unchanged(15, 10)];
+        let rhs_mps = vec![unchanged(0, 0), novel(3), novel(4), unchanged(10, 15)];
 
         let hunks = matched_pos_to_hunks(&lhs_mps, &rhs_mps);
         assert!(!hunks.is_empty());
