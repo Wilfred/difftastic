@@ -7,6 +7,7 @@ use serde::{Serialize, Serializer};
 use crate::display::context::{all_matched_lines_filled, opposite_positions};
 use crate::display::hunks::{matched_lines_indexes_for_hunk, matched_pos_to_hunks, merge_adjacent};
 use crate::display::side_by_side::lines_with_novel;
+use crate::hash::DftHashMap;
 use crate::lines::MaxLine;
 use crate::parse::syntax::{self, MatchedPos, StringKind};
 use crate::summary::{DiffResult, FileContent, FileFormat};
@@ -102,6 +103,8 @@ impl<'f> From<&'f DiffResult> for File<'f> {
 
                 let (lhs_lines_with_novel, rhs_lines_with_novel) =
                     lines_with_novel(&summary.lhs_positions, &summary.rhs_positions);
+                let lhs_novel_by_line = novel_matches_by_line(&summary.lhs_positions);
+                let rhs_novel_by_line = novel_matches_by_line(&summary.rhs_positions);
 
                 let matched_lines = all_matched_lines_filled(
                     &summary.lhs_positions,
@@ -145,7 +148,7 @@ impl<'f> From<&'f DiffResult> for File<'f> {
                                 line.lhs.as_mut().unwrap(),
                                 *line_num,
                                 &lhs_lines,
-                                &summary.lhs_positions,
+                                &lhs_novel_by_line,
                             );
                         }
                         if let Some(line_num) = rhs_line_num {
@@ -153,7 +156,7 @@ impl<'f> From<&'f DiffResult> for File<'f> {
                                 line.rhs.as_mut().unwrap(),
                                 *line_num,
                                 &rhs_lines,
-                                &summary.rhs_positions,
+                                &rhs_novel_by_line,
                             );
                         }
                     }
@@ -317,11 +320,13 @@ fn add_changes_to_side<'s>(
     side: &mut Side<'s>,
     line_num: LineNumber,
     src_lines: &[&'s str],
-    all_matches: &[MatchedPos],
+    novel_by_line: &DftHashMap<LineNumber, Vec<&MatchedPos>>,
 ) {
     let src_line = src_lines[line_num.0 as usize];
 
-    let matches = matches_for_line(all_matches, line_num);
+    let Some(matches) = novel_by_line.get(&line_num) else {
+        return;
+    };
     for m in matches {
         side.changes.push(Change {
             start: m.pos.start_col,
@@ -332,10 +337,55 @@ fn add_changes_to_side<'s>(
     }
 }
 
-fn matches_for_line(matches: &[MatchedPos], line_num: LineNumber) -> Vec<&MatchedPos> {
-    matches
-        .iter()
-        .filter(|m| m.pos.line == line_num)
-        .filter(|m| m.kind.is_novel())
-        .collect()
+/// The novel positions on each line, in their order in `matches`.
+fn novel_matches_by_line(matches: &[MatchedPos]) -> DftHashMap<LineNumber, Vec<&MatchedPos>> {
+    let mut by_line: DftHashMap<LineNumber, Vec<&MatchedPos>> = DftHashMap::default();
+    for m in matches.iter().filter(|m| m.kind.is_novel()) {
+        by_line.entry(m.pos.line).or_default().push(m);
+    }
+    by_line
+}
+
+#[cfg(test)]
+mod tests {
+    use line_numbers::SingleLineSpan;
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::parse::syntax::{MatchKind, TokenKind};
+
+    #[test]
+    fn test_novel_matches_by_line() {
+        let highlight = TokenKind::Delimiter;
+        let pos = |line: u32, start_col| SingleLineSpan {
+            line: line.into(),
+            start_col,
+            end_col: start_col + 1,
+        };
+        let novel = |line, start_col| MatchedPos {
+            kind: MatchKind::Novel { highlight },
+            pos: pos(line, start_col),
+        };
+        let unchanged = |line, start_col| MatchedPos {
+            kind: MatchKind::UnchangedToken {
+                highlight,
+                self_pos: vec![pos(line, start_col)],
+                opposite_pos: vec![pos(line, start_col)],
+            },
+            pos: pos(line, start_col),
+        };
+
+        let matches = [
+            novel(1, 0),
+            unchanged(1, 2),
+            novel(1, 4),
+            unchanged(2, 0),
+            novel(3, 0),
+        ];
+        let by_line = novel_matches_by_line(&matches);
+
+        assert_eq!(by_line.len(), 2);
+        assert_eq!(by_line[&LineNumber(1)], vec![&matches[0], &matches[2]]);
+        assert_eq!(by_line[&LineNumber(3)], vec![&matches[4]]);
+    }
 }
