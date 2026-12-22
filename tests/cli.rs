@@ -174,8 +174,8 @@ fn json_out_of_order_hunks_doesnt_crash() {
 
     cmd.env("DFT_UNSTABLE", "yes")
         .arg("--display=json")
-        .arg("sample_files/displaypanic_a_1.txt")
-        .arg("sample_files/displaypanic_a_2.txt");
+        .arg("sample_files/cli_tests/out_of_order_hunk_json_1.txt")
+        .arg("sample_files/cli_tests/out_of_order_hunk_json_2.txt");
 
     // Only the last hunk contains this line.
     let predicate_fn = predicate::str::contains("exit_error");
