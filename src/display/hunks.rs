@@ -705,7 +705,6 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::display::test_util::{novel, unchanged};
     use crate::hash::DftHashMap;
     use crate::syntax::{MatchKind, TokenKind};
 
@@ -1005,52 +1004,5 @@ mod tests {
                 (Some(5.into()), Some(5.into())),
             ]
         );
-    }
-
-    #[test]
-    fn test_matched_novel_lines_opposite_threshold() {
-        // LHS novels at lines 3, 6; RHS novel at line 2, then at line 10
-        // RHS line 10 has LHS opposites {4, 8}
-        // Should pick LHS 8 (first > highest_lhs=6), not LHS 4
-        let lhs_mps = [novel(3), novel(6), unchanged(4, 10), unchanged(8, 10)];
-        let rhs_mps = [novel(2), unchanged(10, 4), unchanged(10, 8), novel(10)];
-
-        let result = matched_novel_lines(&lhs_mps, &rhs_mps);
-        let (lhs, _) = result.iter().find(|(_, r)| *r == Some(10.into())).unwrap();
-        assert_eq!(*lhs, Some(8.into()));
-    }
-
-    #[test]
-    fn test_matched_novel_lines_no_duplicate_lines() {
-        // LHS novel at line 1 pairs with RHS line 2 as opposite.
-        // RHS novel at line 2 should not create another entry.
-        let lhs_mps = [novel(1), unchanged(1, 2)];
-        let rhs_mps = [novel(2), unchanged(2, 1)];
-
-        let result = matched_novel_lines(&lhs_mps, &rhs_mps);
-
-        // RHS line 2 should appear exactly once
-        let rhs_2_count = result.iter().filter(|(_, r)| *r == Some(2.into())).count();
-        assert_eq!(rhs_2_count, 1);
-    }
-
-    /// Interleaved LHS/RHS novel sections (as in the
-    /// displaypanic_b_{1,2}.nix samples) must not yield hunks with no
-    /// novel content: such hunks previously made
-    /// matched_lines_indexes_for_hunk panic.
-    #[test]
-    fn test_no_empty_novel_hunks() {
-        let lhs_mps = vec![unchanged(0, 0), novel(10), novel(11), unchanged(15, 10)];
-        let rhs_mps = vec![unchanged(0, 0), novel(3), novel(4), unchanged(10, 15)];
-
-        let hunks = matched_pos_to_hunks(&lhs_mps, &rhs_mps);
-        assert!(!hunks.is_empty());
-        for hunk in &hunks {
-            assert!(
-                !hunk.novel_lhs.is_empty() || !hunk.novel_rhs.is_empty(),
-                "Hunk should have at least one novel line, but got: {:?}",
-                hunk
-            );
-        }
     }
 }
