@@ -381,11 +381,15 @@ mod tests {
             novel(1, 4),
             unchanged(2, 0),
             novel(3, 0),
+            novel(1, 6),
         ];
         let by_line = novel_matches_by_line(&matches);
 
         assert_eq!(by_line.len(), 2);
-        assert_eq!(by_line[&LineNumber(1)], vec![&matches[0], &matches[2]]);
+        assert_eq!(
+            by_line[&LineNumber(1)],
+            vec![&matches[0], &matches[2], &matches[5]]
+        );
         assert_eq!(by_line[&LineNumber(3)], vec![&matches[4]]);
     }
 }
