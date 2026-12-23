@@ -5,7 +5,9 @@ use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
 
 use crate::display::context::{all_matched_lines_filled, opposite_positions};
-use crate::display::hunks::{matched_lines_indexes_for_hunk, matched_pos_to_hunks, merge_adjacent};
+use crate::display::hunks::{
+    matched_lines_indexes_for_hunk, matched_pos_to_hunks, merge_adjacent, sorted_by_matched_lines,
+};
 use crate::display::side_by_side::lines_with_novel;
 use crate::lines::MaxLine;
 use crate::parse::syntax::{self, MatchedPos, StringKind};
@@ -116,6 +118,7 @@ impl<'f> From<&'f DiffResult> for File<'f> {
                     .map(|(lhs, rhs)| (lhs.map(|l| l.0), rhs.map(|l| l.0)))
                     .collect();
 
+                let hunks = sorted_by_matched_lines(&hunks, &matched_lines);
                 let mut matched_lines = &matched_lines[..];
 
                 let mut chunks = Vec::with_capacity(hunks.len());
