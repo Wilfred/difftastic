@@ -116,7 +116,7 @@ use strum::IntoEnumIterator;
 use typed_arena::Arena;
 
 use crate::diff::sliders::fix_all_sliders;
-use crate::lines::MaxLine;
+use crate::lines::{normalize_newlines, MaxLine};
 use crate::options::{DiffOptions, DisplayMode, DisplayOptions, FileArgument, Mode};
 use crate::parse::syntax::init_all_info;
 use crate::parse::tree_sitter_parser as tsp;
@@ -148,11 +148,13 @@ fn main() {
     match options::parse_args() {
         Mode::DumpTreeSitter {
             path,
+            strip_cr,
             language_overrides,
         } => {
             let path = Path::new(&path);
             let bytes = read_or_die(path);
             let src = String::from_utf8_lossy(&bytes).to_string();
+            let src = normalize_newlines(&src, strip_cr);
 
             let language = guess(path, &src, &language_overrides);
             match language {
@@ -169,11 +171,13 @@ fn main() {
         Mode::DumpSyntax {
             path,
             ignore_comments,
+            strip_cr,
             language_overrides,
         } => {
             let path = Path::new(&path);
             let bytes = read_or_die(path);
             let src = String::from_utf8_lossy(&bytes).to_string();
+            let src = normalize_newlines(&src, strip_cr);
 
             let language = guess(path, &src, &language_overrides);
             match language {
@@ -192,11 +196,13 @@ fn main() {
         Mode::DumpSyntaxDot {
             path,
             ignore_comments,
+            strip_cr,
             language_overrides,
         } => {
             let path = Path::new(&path);
             let bytes = read_or_die(path);
             let src = String::from_utf8_lossy(&bytes).to_string();
+            let src = normalize_newlines(&src, strip_cr);
 
             let language = guess(path, &src, &language_overrides);
             match language {
@@ -417,7 +423,7 @@ fn diff_file(
 ) -> DiffResult {
     let (lhs_bytes, rhs_bytes) = read_files_or_die(lhs_path, rhs_path, missing_as_empty);
 
-    let (mut lhs_src, mut rhs_src) = match (
+    let (lhs_src, rhs_src) = match (
         guess_content(&lhs_bytes, lhs_path, binary_overrides),
         guess_content(&rhs_bytes, rhs_path, binary_overrides),
         check_diff_attr(Path::new(display_path)),
@@ -445,28 +451,6 @@ fn diff_file(
         }
         (ProbableFileKind::Text(lhs_src), ProbableFileKind::Text(rhs_src), _) => (lhs_src, rhs_src),
     };
-
-    if diff_options.strip_cr {
-        lhs_src.retain(|c| c != '\r');
-        rhs_src.retain(|c| c != '\r');
-    }
-
-    // Ensure that lhs_src and rhs_src both have trailing
-    // newlines.
-    //
-    // This is important when textually diffing files that don't have
-    // a trailing newline, e.g. "foo\n\bar\n" versus "foo". We want to
-    // consider `foo` to be unchanged in this case.
-    //
-    // Theoretically a tree-sitter parser could change its AST due to
-    // the additional trailing newline, but it seems vanishingly
-    // unlikely.
-    if !lhs_src.is_empty() && !lhs_src.ends_with('\n') {
-        lhs_src.push('\n');
-    }
-    if !rhs_src.is_empty() && !rhs_src.ends_with('\n') {
-        rhs_src.push('\n');
-    }
 
     let mut extra_info = renamed;
     if let (Some(lhs_perms), Some(rhs_perms)) = (lhs_permissions, rhs_permissions) {
@@ -507,7 +491,7 @@ fn diff_conflicts_file(
     binary_overrides: &[glob::Pattern],
 ) -> DiffResult {
     let bytes = read_file_or_die(path);
-    let mut src = match guess_content(&bytes, path, binary_overrides) {
+    let src = match guess_content(&bytes, path, binary_overrides) {
         ProbableFileKind::Text(src) => src,
         ProbableFileKind::Binary => {
             print_error(
@@ -518,10 +502,9 @@ fn diff_conflicts_file(
         }
     };
 
-    if diff_options.strip_cr {
-        src.retain(|c| c != '\r');
-    }
-
+    // There's no need to strip carriage returns first: conflict markers
+    // are matched by prefix, their names are trimmed, and
+    // `diff_file_content` normalizes the newlines in both sides.
     let conflict_files = match apply_conflict_markers(&src) {
         Ok(cf) => cf,
         Err(msg) => {
@@ -613,6 +596,12 @@ fn diff_file_content(
     diff_options: &DiffOptions,
     overrides: &[(LanguageOverride, Vec<glob::Pattern>)],
 ) -> DiffResult {
+    // Normalize here rather than when reading files, so every caller
+    // diffs the same text.
+    let lhs_src = normalize_newlines(lhs_src, diff_options.strip_cr);
+    let rhs_src = normalize_newlines(rhs_src, diff_options.strip_cr);
+    let (lhs_src, rhs_src) = (&*lhs_src, &*rhs_src);
+
     let guess_src = match rhs_path {
         FileArgument::DevNull => &lhs_src,
         _ => &rhs_src,
@@ -1079,5 +1068,359 @@ mod tests {
 
         assert_eq!(res.lhs_positions, vec![]);
         assert_eq!(res.rhs_positions, vec![]);
+    }
+
+    /// Diff `lhs_src` against `rhs_src` as contents at `path`
+    fn diff_snippets(
+        path: &str,
+        lhs_src: &str,
+        rhs_src: &str,
+        diff_options: &DiffOptions,
+    ) -> DiffResult {
+        let file_arg = FileArgument::from_path_argument(OsStr::new(path));
+        let res = diff_file_content(
+            path,
+            None,
+            &file_arg,
+            &file_arg,
+            lhs_src,
+            rhs_src,
+            &DisplayOptions::default(),
+            diff_options,
+            &[],
+        );
+
+        // Sanity check that this isn't a text fallback
+        assert!(
+            matches!(res.file_format, FileFormat::SupportedLanguage(_)),
+            "Expected a syntactic diff of {}, got: {}",
+            path,
+            res.file_format
+        );
+        res
+    }
+
+    /// The source text of every novel position.
+    fn novel_tokens(src: &str, positions: &[syntax::MatchedPos]) -> Vec<String> {
+        positions
+            .iter()
+            .filter(|mp| mp.kind.is_novel())
+            .map(|mp| {
+                let line = src.lines().nth(mp.pos.line.as_usize()).unwrap_or("");
+                let cols = mp.pos.start_col as usize..mp.pos.end_col as usize;
+                line.get(cols).unwrap_or("").to_owned()
+            })
+            .collect()
+    }
+
+    /// Return novel tokens from the diff of two snippets
+    fn novel_tokens_in_diff(
+        path: &str,
+        lhs_src: &str,
+        rhs_src: &str,
+    ) -> (Vec<String>, Vec<String>) {
+        let res = diff_snippets(path, lhs_src, rhs_src, &DiffOptions::default());
+        (
+            novel_tokens(lhs_src, &res.lhs_positions),
+            novel_tokens(rhs_src, &res.rhs_positions),
+        )
+    }
+
+    fn check_only() -> DiffOptions {
+        DiffOptions {
+            check_only: true,
+            ..DiffOptions::default()
+        }
+    }
+
+    fn assert_no_syntactic_changes(path: &str, lhs_src: &str, rhs_src: &str) {
+        for (before, after) in [(lhs_src, rhs_src), (rhs_src, lhs_src)] {
+            let (lhs_novel, rhs_novel) = novel_tokens_in_diff(path, before, after);
+            assert!(
+                lhs_novel.is_empty() && rhs_novel.is_empty(),
+                "Diffing {:?} against {:?} marked LHS {:?} and RHS {:?} as novel",
+                before,
+                after,
+                lhs_novel,
+                rhs_novel
+            );
+
+            assert!(
+                !diff_snippets(path, before, after, &check_only()).has_syntactic_changes,
+                "--check-only found syntactic changes diffing {:?} against {:?}",
+                before,
+                after
+            );
+        }
+    }
+
+    fn assert_syntactic_changes(path: &str, lhs_src: &str, rhs_src: &str) {
+        for (before, after) in [(lhs_src, rhs_src), (rhs_src, lhs_src)] {
+            assert!(
+                diff_snippets(path, before, after, &DiffOptions::default()).has_syntactic_changes,
+                "Diffing {:?} against {:?} found no syntactic changes",
+                before,
+                after
+            );
+
+            assert!(
+                diff_snippets(path, before, after, &check_only()).has_syntactic_changes,
+                "--check-only found no syntactic changes diffing {:?} against {:?}",
+                before,
+                after
+            );
+        }
+    }
+
+    /// Bash commands are terminated by `;` or newline. tree-sitter-bash emits a node
+    /// for `;` but not a newline. So we coerce `;` to a newline for the purpose of
+    /// diffing.
+    #[test]
+    fn test_bash_semicolon_to_newline() {
+        assert_no_syntactic_changes("test.sh", "echo a; echo b\n", "echo a\necho b\n");
+        // A `;` directly before a newline is redundant.
+        assert_no_syntactic_changes("test.sh", "echo a;\necho b\n", "echo a\necho b\n");
+    }
+
+    #[test]
+    fn test_bash_semicolon_to_newline_if_statement() {
+        assert_no_syntactic_changes(
+            "test.sh",
+            "if true; then echo \"hello\"; echo \"done\"; fi\n",
+            "if true; then\n  echo \"hello\"\n  echo \"done\"\nfi\n",
+        );
+    }
+
+    #[test]
+    fn test_bash_semicolon_to_newline_compound_command() {
+        assert_no_syntactic_changes(
+            "test.sh",
+            "f() { echo a; echo b; }\n",
+            "f() {\n  echo a\n  echo b\n}\n",
+        );
+    }
+
+    /// `&` backgrounds the preceding command so it's not treated as `;`
+    #[test]
+    fn test_bash_semicolon_to_ampersand_is_a_change() {
+        let (_, rhs_novel) =
+            novel_tokens_in_diff("test.sh", "echo a; echo b\n", "echo a & echo b\n");
+        assert_eq!(rhs_novel, vec!["&"]);
+    }
+
+    #[test]
+    fn test_bash_semicolon_removal_joining_commands_is_a_change() {
+        let (lhs_novel, rhs_novel) =
+            novel_tokens_in_diff("test.sh", "echo a; echo b\n", "echo a echo b\n");
+        assert!(
+            lhs_novel
+                .iter()
+                .chain(&rhs_novel)
+                .any(|token| !token.trim().is_empty()),
+            "Expected a visible change, but LHS {:?} and RHS {:?} were novel",
+            lhs_novel,
+            rhs_novel
+        );
+    }
+
+    #[test]
+    fn test_bash_newline_removal_joining_commands_is_a_change() {
+        assert_syntactic_changes("test.sh", "echo a\necho b\n", "echo a echo b\n");
+        // Splitting off the assignments means they no longer only
+        // apply to `cmd`.
+        assert_syntactic_changes("test.sh", "a=1 b=2 cmd\n", "a=1\nb=2 cmd\n");
+    }
+
+    #[test]
+    fn test_fish_semicolon_to_newline() {
+        assert_no_syntactic_changes(
+            "test.fish",
+            "if true; echo a; echo b; end\n",
+            "if true\n  echo a\n  echo b\nend\n",
+        );
+        // Blank lines are part of a single newline node.
+        assert_no_syntactic_changes("test.fish", "echo a; echo b\n", "echo a\n\n\necho b\n");
+        // `&` is the terminator here, so the newline after it does
+        // nothing.
+        assert_no_syntactic_changes("test.fish", "echo a & echo b\n", "echo a &\necho b\n");
+    }
+
+    #[test]
+    fn test_fish_newline_removal_joining_commands_is_a_change() {
+        assert_syntactic_changes("test.fish", "echo a\necho b\n", "echo a echo b\n");
+    }
+
+    fn highlighted_by_section(src: &str, positions: &[syntax::MatchedPos]) -> Vec<(u32, String)> {
+        let lines: Vec<&str> = src.lines().collect();
+
+        let mut novel: Vec<line_numbers::SingleLineSpan> = positions
+            .iter()
+            .filter(|mp| mp.kind.is_novel())
+            .map(|mp| mp.pos)
+            .collect();
+        novel.sort_by_key(|pos| (pos.line, pos.start_col));
+
+        let mut runs: Vec<line_numbers::SingleLineSpan> = vec![];
+        for pos in novel {
+            if let Some(run) = runs.last_mut() {
+                let adjacent = run.line == pos.line
+                    && lines[pos.line.as_usize()]
+                        .get(run.end_col as usize..pos.start_col as usize)
+                        .is_some_and(|gap| gap.trim().is_empty());
+                if adjacent {
+                    run.end_col = run.end_col.max(pos.end_col);
+                    continue;
+                }
+            }
+            runs.push(pos);
+        }
+
+        runs.into_iter()
+            .map(|run| {
+                let section = lines[..=run.line.as_usize()]
+                    .iter()
+                    .rev()
+                    .find_map(|line| {
+                        line.strip_prefix("# ")?
+                            .split_once(". ")?
+                            .0
+                            .parse::<u32>()
+                            .ok()
+                    })
+                    .unwrap_or(0);
+
+                let line = lines[run.line.as_usize()];
+                let start = line.len().min(run.start_col as usize);
+                let end = line.len().min(run.end_col as usize);
+                let newline = if run.end_col as usize > line.len() {
+                    "\n"
+                } else {
+                    ""
+                };
+                (section, format!("{}{}", &line[start..end], newline))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_bash_terminators_sample() {
+        let lhs_src = include_str!("../sample_files/bash_terminators_1.sh");
+        let rhs_src = include_str!("../sample_files/bash_terminators_2.sh");
+        let res = diff_snippets(
+            "bash_terminators.sh",
+            lhs_src,
+            rhs_src,
+            &DiffOptions::default(),
+        );
+
+        // Only the "changed" sections, 24 onwards, should have
+        // anything highlighted.
+        let lhs_expected = [
+            // TODO: The `;` between `))` and `do` is optional.
+            (21, ";"),
+            // TODO: The last case item doesn't need `;;`.
+            (22, ";;"),
+            // TODO: Strings are atoms, so we don't see the statements
+            // in a `$(...)` inside double quotes.
+            (23, "\"quoted $(echo q1; echo q2)\""),
+            (24, "\n"),
+            (25, ";"),
+            (27, ";"),
+            (28, ";"),
+            (29, ";"),
+            (30, ";"),
+            (31, "&&"),
+            (32, "&&"),
+            (33, "|"),
+            (34, ";;"),
+            (34, ";;"),
+            (35, "{"),
+            (35, "}"),
+            (39, "\\;"),
+            (40, "; echo dropped"),
+            (41, "'quoted; echo inside'"),
+            (42, ";"),
+            (42, "then"),
+            (43, "done"),
+            (45, "&& echo found_needle"),
+        ];
+        let rhs_expected = [
+            (23, "\"quoted $(echo q1"),
+            (23, "echo q2)\""),
+            (26, "\n"),
+            (27, "&"),
+            (28, "&&"),
+            (29, "||"),
+            (30, "|"),
+            (31, "||"),
+            (32, "\n"),
+            (33, "|&"),
+            (34, ";&"),
+            (34, ";;&"),
+            (35, "("),
+            (35, ")"),
+            (36, ";"),
+            (37, "\n"),
+            (38, "\n"),
+            (39, ";"),
+            (40, "# ; echo dropped"),
+            (41, "'quoted'; echo inside"),
+            (42, "then"),
+            (42, ";"),
+            (43, "done"),
+            (44, "&"),
+            (45, "\n"),
+            (45, "echo found_needle"),
+        ];
+
+        let owned = |expected: &[(u32, &str)]| -> Vec<(u32, String)> {
+            expected
+                .iter()
+                .map(|&(section, text)| (section, text.to_owned()))
+                .collect()
+        };
+        assert_eq!(
+            highlighted_by_section(lhs_src, &res.lhs_positions),
+            owned(&lhs_expected)
+        );
+        assert_eq!(
+            highlighted_by_section(rhs_src, &res.rhs_positions),
+            owned(&rhs_expected)
+        );
+    }
+
+    #[test]
+    fn test_bash_terminators_sample_crlf() {
+        // Test CRLF line endings on every platform, not just where git
+        // checks out the samples with them.
+        let lhs_src = include_str!("../sample_files/bash_terminators_1.sh");
+        let rhs_src = include_str!("../sample_files/bash_terminators_2.sh");
+        let crlf = |src: &str| src.replace('\n', "\r\n");
+
+        let path = "bash_terminators.sh";
+        let res = diff_snippets(path, lhs_src, rhs_src, &DiffOptions::default());
+        let crlf_res = diff_snippets(
+            path,
+            &crlf(lhs_src),
+            &crlf(rhs_src),
+            &DiffOptions::default(),
+        );
+
+        assert_eq!(res.lhs_positions, crlf_res.lhs_positions);
+        assert_eq!(res.rhs_positions, crlf_res.rhs_positions);
+    }
+
+    #[test]
+    fn test_strip_cr() {
+        // The content of a multiline string includes its newline.
+        let lf = "echo \"a\nb\"\n";
+        let crlf = "echo \"a\r\nb\"\r\n";
+        assert_no_syntactic_changes("test.sh", lf, crlf);
+
+        let keep_cr = DiffOptions {
+            strip_cr: false,
+            ..DiffOptions::default()
+        };
+        assert!(diff_snippets("test.sh", lf, crlf, &keep_cr).has_syntactic_changes);
     }
 }

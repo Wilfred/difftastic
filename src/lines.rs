@@ -1,5 +1,6 @@
 //! Manipulate lines of text and groups of lines.
 
+use std::borrow::Cow;
 use std::ops::Sub;
 
 use line_numbers::LineNumber;
@@ -53,6 +54,29 @@ pub(crate) fn split_on_newlines(s: &str) -> impl Iterator<Item = &str> {
             l
         }
     })
+}
+
+/// Normalize the newlines in `src` before we parse or diff it.
+///
+/// If `strip_cr` is set, remove every carriage return, so files with
+/// CRLF line endings are treated the same as files with LF.
+///
+/// Then ensure `src` has a trailing newline, unless it's empty. This
+/// is important when textually diffing files that don't have a
+/// trailing newline, e.g. "foo\nbar\n" versus "foo". We want to
+/// consider `foo` to be unchanged in this case.
+///
+/// Theoretically a tree-sitter parser could change its AST due to the
+/// additional trailing newline, but it seems vanishingly unlikely.
+pub(crate) fn normalize_newlines(src: &str, strip_cr: bool) -> Cow<'_, str> {
+    let mut src = Cow::Borrowed(src);
+    if strip_cr && src.contains('\r') {
+        src.to_mut().retain(|c| c != '\r');
+    }
+    if !src.is_empty() && !src.ends_with('\n') {
+        src.to_mut().push('\n');
+    }
+    src
 }
 
 pub(crate) fn is_all_whitespace(s: &str) -> bool {
@@ -121,6 +145,33 @@ mod tests {
             split_on_newlines("foo\nbar\n").collect::<Vec<_>>(),
             vec!["foo", "bar", ""]
         );
+    }
+
+    #[test]
+    fn test_normalize_newlines_strips_cr() {
+        assert_eq!(normalize_newlines("foo\r\nbar\r\n", true), "foo\nbar\n");
+    }
+
+    #[test]
+    fn test_normalize_newlines_keeps_cr() {
+        assert_eq!(
+            normalize_newlines("foo\r\nbar\r\n", false),
+            "foo\r\nbar\r\n"
+        );
+    }
+
+    #[test]
+    fn test_normalize_newlines_adds_trailing_newline() {
+        assert_eq!(normalize_newlines("foo", true), "foo\n");
+        assert_eq!(normalize_newlines("foo\r", true), "foo\n");
+    }
+
+    #[test]
+    fn test_normalize_newlines_empty() {
+        assert_eq!(normalize_newlines("", true), "");
+        // Carriage returns are removed before checking for a trailing
+        // newline, so this is empty too.
+        assert_eq!(normalize_newlines("\r", true), "");
     }
 
     #[test]

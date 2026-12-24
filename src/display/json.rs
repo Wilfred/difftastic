@@ -323,10 +323,21 @@ fn add_changes_to_side<'s>(
 
     let matches = matches_for_line(all_matches, line_num);
     for m in matches {
+        // Dubious end-of-line check because a position can cover a newline
+        // at the end of the line, e.g. a newline ending a statement in a
+        // shell script
+        let start = m.pos.start_col as usize;
+        let end = m.pos.end_col as usize;
+        let content = if start >= src_line.len() {
+            "\n"
+        } else {
+            &src_line[start..end.min(src_line.len())]
+        };
+
         side.changes.push(Change {
             start: m.pos.start_col,
             end: m.pos.end_col,
-            content: &src_line[(m.pos.start_col as usize)..(m.pos.end_col as usize)],
+            content,
             highlight: Highlight::from_match(&m.kind),
         })
     }

@@ -25,6 +25,9 @@ sample_files/b2_math_1.h sample_files/b2_math_2.h
 sample_files/bad_combine_1.rs sample_files/bad_combine_2.rs
 a6d674bd88d54f085c22c70c2d5a4c80  -
 
+sample_files/bash_terminators_1.sh sample_files/bash_terminators_2.sh
+15465fa06c93b0fd3d61fd63c2cf520a  -
+
 sample_files/big_text_hunk_1.txt sample_files/big_text_hunk_2.txt
 fc26d41a5ff771670e04033b177973d2  -
 
