@@ -1,0 +1,9 @@
+root = true
+
+[*.nix]
+indent_size = 2
+
+[*.c]
+indent_style = tab
+indent_size = 3
+tab_width = 6

@@ -37,6 +37,7 @@ pub(crate) struct DiffResult {
     /// Additional information to display about this file, such as
     /// "Renamed from x.js to y.js".
     pub(crate) extra_info: Option<String>,
+    pub(crate) tab_width: usize,
 
     pub(crate) file_format: FileFormat,
     pub(crate) lhs_src: FileContent,

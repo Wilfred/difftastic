@@ -70,6 +70,7 @@ line-numbers = "0.3.0"
 smallvec = "1.13.2"
 streaming-iterator = "0.1.9"
 encoding_rs = "0.8.35"
+ec4rs = "1.2.0"
 
 # tree-sitter itself.
 #

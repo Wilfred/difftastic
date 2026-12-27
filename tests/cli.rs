@@ -31,6 +31,44 @@ fn get_base_command() -> Command {
     cmd
 }
 
+fn editorconfig_output(args: &[&str], dft_tab_width: Option<&str>) -> Vec<u8> {
+    let mut cmd = get_base_command();
+    cmd.env_remove("DFT_TAB_WIDTH")
+        .env("DFT_WIDTH", "80")
+        .args(["--display=inline", "--color=never"])
+        .args(args);
+    if let Some(tab_width) = dft_tab_width {
+        cmd.env("DFT_TAB_WIDTH", tab_width);
+    }
+
+    let output = cmd.output().unwrap();
+    assert!(
+        output.status.success(),
+        "difft failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+fn explicit_tab_width_output(args: &[&str], tab_width: usize) -> Vec<u8> {
+    let tab_width = format!("--tab-width={tab_width}");
+    let mut explicit_args = vec![tab_width.as_str()];
+    explicit_args.extend_from_slice(args);
+    editorconfig_output(&explicit_args, None)
+}
+
+fn assert_editorconfig_tab_width(args: &[&str], tab_width: usize) {
+    let automatic = editorconfig_output(args, None);
+    let expected = explicit_tab_width_output(args, tab_width);
+    assert_eq!(
+        String::from_utf8_lossy(&automatic),
+        String::from_utf8_lossy(&expected)
+    );
+
+    let different = explicit_tab_width_output(args, tab_width + 1);
+    assert_ne!(automatic, different);
+}
+
 #[test]
 fn no_such_files() {
     let mut cmd = get_base_command();
@@ -275,6 +313,111 @@ fn drop_different_path_starts() {
         .arg("sample_files/dir_2/clojure.clj");
     let predicate_fn = predicate::str::contains("dir_2/clojure.clj").not();
     cmd.assert().stdout(predicate_fn);
+}
+
+#[test]
+fn editorconfig_tab_width_from_indent_size() {
+    let paths = [
+        "sample_files/cli_tests/editorconfig/old/a.nix",
+        "sample_files/cli_tests/editorconfig/new/a.nix",
+    ];
+    assert_editorconfig_tab_width(&paths, 2);
+}
+
+#[test]
+fn editorconfig_tab_width_overrides_indent_size() {
+    let paths = [
+        "sample_files/cli_tests/editorconfig/old/b.c",
+        "sample_files/cli_tests/editorconfig/new/b.c",
+    ];
+    assert_editorconfig_tab_width(&paths, 6);
+}
+
+#[test]
+fn editorconfig_tab_width_default() {
+    let paths = [
+        "sample_files/cli_tests/editorconfig_default/old.txt",
+        "sample_files/cli_tests/editorconfig_default/new.txt",
+    ];
+    assert_editorconfig_tab_width(&paths, 4);
+}
+
+#[test]
+fn editorconfig_tab_width_environment_override() {
+    let paths = [
+        "sample_files/cli_tests/editorconfig/old/a.nix",
+        "sample_files/cli_tests/editorconfig/new/a.nix",
+    ];
+    let automatic = editorconfig_output(&paths, None);
+    let overridden = editorconfig_output(&paths, Some("9"));
+    assert_eq!(overridden, explicit_tab_width_output(&paths, 9));
+    assert_ne!(overridden, automatic);
+}
+
+#[test]
+fn editorconfig_tab_width_git_arguments() {
+    let args = [
+        "sample_files/cli_tests/editorconfig/new/a.nix",
+        "sample_files/cli_tests/editorconfig/old/a.nix",
+        "lhs_hash_placeholder",
+        "100644",
+        "sample_files/cli_tests/editorconfig/new/a.nix",
+        "rhs_hash_placeholder",
+        "100644",
+    ];
+    assert_editorconfig_tab_width(&args, 2);
+}
+
+#[test]
+fn editorconfig_tab_width_git_rename_arguments() {
+    let args = [
+        "sample_files/cli_tests/editorconfig/old/a.nix",
+        "sample_files/cli_tests/editorconfig/old/a.nix",
+        "lhs_hash_placeholder",
+        "100644",
+        "sample_files/cli_tests/editorconfig/new/a.nix",
+        "rhs_hash_placeholder",
+        "100644",
+        "sample_files/cli_tests/editorconfig/new/a.nix",
+        "similarity_placeholder",
+    ];
+    assert_editorconfig_tab_width(&args, 2);
+}
+
+#[test]
+fn editorconfig_tab_width_conflicts() {
+    let paths = ["sample_files/cli_tests/editorconfig/conflict.nix"];
+    assert_editorconfig_tab_width(&paths, 2);
+}
+
+#[test]
+fn editorconfig_tab_width_directory_arguments() {
+    let args = [
+        "--sort-paths",
+        "sample_files/cli_tests/editorconfig/old",
+        "sample_files/cli_tests/editorconfig/new",
+    ];
+    let automatic = editorconfig_output(&args, None);
+
+    let mut expected = explicit_tab_width_output(
+        &[
+            "sample_files/cli_tests/editorconfig/old/a.nix",
+            "sample_files/cli_tests/editorconfig/new/a.nix",
+        ],
+        2,
+    );
+    expected.extend(explicit_tab_width_output(
+        &[
+            "sample_files/cli_tests/editorconfig/old/b.c",
+            "sample_files/cli_tests/editorconfig/new/b.c",
+        ],
+        6,
+    ));
+
+    assert_eq!(
+        String::from_utf8_lossy(&automatic),
+        String::from_utf8_lossy(&expected)
+    );
 }
 
 #[test]

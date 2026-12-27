@@ -162,7 +162,8 @@ OPTIONS
 
 **\-\-tab-width** _NUMSPACES_
 
-: Treat a tab as this many spaces.
+: Treat a tab as this many spaces. If neither this option nor `DFT_TAB_WIDTH` is set,
+  use `tab_width` or `indent_size` from `.editorconfig` when available.
 
 **-V, \-\-version**
 

@@ -45,6 +45,7 @@ mod conflicts;
 mod constants;
 mod diff;
 mod display;
+mod editorconfig;
 mod exit_codes;
 mod files;
 mod gitattributes;
@@ -415,6 +416,15 @@ fn diff_file(
     overrides: &[(LanguageOverride, Vec<glob::Pattern>)],
     binary_overrides: &[glob::Pattern],
 ) -> DiffResult {
+    let editorconfig_path = match rhs_path {
+        FileArgument::NamedPath(path) => Some(path.as_path()),
+        _ => match lhs_path {
+            FileArgument::NamedPath(path) => Some(path.as_path()),
+            _ => None,
+        },
+    };
+    let display_options = display_options.for_path(editorconfig_path);
+
     let (lhs_bytes, rhs_bytes) = read_files_or_die(lhs_path, rhs_path, missing_as_empty);
 
     let (mut lhs_src, mut rhs_src) = match (
@@ -433,6 +443,7 @@ fn diff_file(
             return DiffResult {
                 extra_info: renamed,
                 display_path: display_path.to_owned(),
+                tab_width: display_options.tab_width,
                 file_format: FileFormat::Binary,
                 lhs_src: FileContent::Binary,
                 rhs_src: FileContent::Binary,
@@ -492,7 +503,7 @@ fn diff_file(
         rhs_path,
         &lhs_src,
         &rhs_src,
-        display_options,
+        &display_options,
         diff_options,
         overrides,
     )
@@ -506,6 +517,12 @@ fn diff_conflicts_file(
     overrides: &[(LanguageOverride, Vec<glob::Pattern>)],
     binary_overrides: &[glob::Pattern],
 ) -> DiffResult {
+    let editorconfig_path = match path {
+        FileArgument::NamedPath(path) => Some(path.as_path()),
+        _ => None,
+    };
+    let display_options = display_options.for_path(editorconfig_path);
+
     let bytes = read_file_or_die(path);
     let mut src = match guess_content(&bytes, path, binary_overrides) {
         ProbableFileKind::Text(src) => src,
@@ -569,7 +586,7 @@ fn diff_conflicts_file(
         path,
         &conflict_files.lhs_content,
         &conflict_files.rhs_content,
-        display_options,
+        &display_options,
         diff_options,
         overrides,
     )
@@ -581,6 +598,7 @@ fn check_only_text(
     extra_info: Option<String>,
     lhs_src: &str,
     rhs_src: &str,
+    tab_width: usize,
 ) -> DiffResult {
     let has_byte_changes = if lhs_src == rhs_src {
         None
@@ -591,6 +609,7 @@ fn check_only_text(
     DiffResult {
         display_path: display_path.to_owned(),
         extra_info,
+        tab_width,
         file_format: file_format.clone(),
         lhs_src: FileContent::Text(lhs_src.into()),
         rhs_src: FileContent::Text(rhs_src.into()),
@@ -632,6 +651,7 @@ fn diff_file_content(
         return DiffResult {
             extra_info,
             display_path: display_path.to_owned(),
+            tab_width: display_options.tab_width,
             file_format,
             lhs_src: FileContent::Text("".into()),
             rhs_src: FileContent::Text("".into()),
@@ -647,7 +667,14 @@ fn diff_file_content(
         None => {
             let file_format = FileFormat::PlainText;
             if diff_options.check_only {
-                return check_only_text(&file_format, display_path, extra_info, lhs_src, rhs_src);
+                return check_only_text(
+                    &file_format,
+                    display_path,
+                    extra_info,
+                    lhs_src,
+                    rhs_src,
+                    display_options.tab_width,
+                );
             }
 
             let (lhs_positions, rhs_positions) = line_parser::change_positions(lhs_src, rhs_src);
@@ -679,6 +706,7 @@ fn diff_file_content(
                                 return DiffResult {
                                     extra_info,
                                     display_path: display_path.to_owned(),
+                                    tab_width: display_options.tab_width,
                                     file_format: FileFormat::SupportedLanguage(language),
                                     lhs_src: FileContent::Text(lhs_src.to_owned()),
                                     rhs_src: FileContent::Text(rhs_src.to_owned()),
@@ -787,6 +815,7 @@ fn diff_file_content(
                                     extra_info,
                                     lhs_src,
                                     rhs_src,
+                                    display_options.tab_width,
                                 );
                             }
 
@@ -812,6 +841,7 @@ fn diff_file_content(
                             extra_info,
                             lhs_src,
                             rhs_src,
+                            display_options.tab_width,
                         );
                     }
 
@@ -846,6 +876,7 @@ fn diff_file_content(
     DiffResult {
         extra_info,
         display_path: display_path.to_owned(),
+        tab_width: display_options.tab_width,
         file_format,
         lhs_src: FileContent::Text(lhs_src.to_owned()),
         rhs_src: FileContent::Text(rhs_src.to_owned()),
@@ -904,6 +935,11 @@ fn diff_directories<'a>(
 }
 
 fn print_diff_result(display_options: &DisplayOptions, summary: &DiffResult) {
+    let display_options = &DisplayOptions {
+        tab_width: summary.tab_width,
+        ..display_options.clone()
+    };
+
     match (&summary.lhs_src, &summary.rhs_src) {
         (FileContent::Text(lhs_src), FileContent::Text(rhs_src)) => {
             let hunks = &summary.hunks;

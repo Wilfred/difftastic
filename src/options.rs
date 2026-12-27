@@ -41,6 +41,7 @@ pub(crate) struct DisplayOptions {
     pub(crate) display_mode: DisplayMode,
     pub(crate) print_unchanged: bool,
     pub(crate) tab_width: usize,
+    pub(crate) use_editorconfig: bool,
     pub(crate) terminal_width: usize,
     pub(crate) num_context_lines: u32,
     pub(crate) syntax_highlight: bool,
@@ -57,11 +58,25 @@ impl Default for DisplayOptions {
             display_mode: DisplayMode::SideBySide,
             print_unchanged: true,
             tab_width: 8,
+            use_editorconfig: false,
             terminal_width: DEFAULT_TERMINAL_WIDTH,
             num_context_lines: 3,
             syntax_highlight: true,
             sort_paths: false,
         }
+    }
+}
+
+impl DisplayOptions {
+    pub(crate) fn for_path(&self, path: Option<&Path>) -> Self {
+        let mut options = self.clone();
+        if options.use_editorconfig {
+            options.tab_width = path
+                .and_then(crate::editorconfig::tab_width)
+                .unwrap_or(self.tab_width);
+            options.use_editorconfig = false;
+        }
+        options
     }
 }
 
@@ -204,7 +219,7 @@ fn app() -> clap::Command {
                 .long("tab-width")
                 .value_name("NUM_SPACES")
                 .action(ArgAction::Set)
-                .long_help("Treat a tab as this many spaces.")
+                .long_help("Treat a tab as this many spaces. If neither this option nor DFT_TAB_WIDTH is set, use tab_width or indent_size from .editorconfig when available.")
                 .env("DFT_TAB_WIDTH")
                 .default_value(format!("{}", DEFAULT_TAB_WIDTH))
                 .value_parser(clap::value_parser!(usize))
@@ -856,6 +871,10 @@ pub(crate) fn parse_args() -> Mode {
     let tab_width = *matches
         .get_one("tab-width")
         .expect("Always present as we've given clap a default");
+    let use_editorconfig = matches!(
+        matches.value_source("tab-width"),
+        Some(clap::parser::ValueSource::DefaultValue)
+    );
 
     let num_context_lines = *matches
         .get_one("context")
@@ -964,6 +983,7 @@ pub(crate) fn parse_args() -> Mode {
                 use_color,
                 print_unchanged,
                 tab_width,
+                use_editorconfig,
                 display_mode,
                 terminal_width,
                 num_context_lines,
@@ -1017,11 +1037,17 @@ pub(crate) fn parse_args() -> Mode {
         use_color,
         print_unchanged,
         tab_width,
+        use_editorconfig,
         display_mode,
         terminal_width,
         num_context_lines,
         syntax_highlight,
         sort_paths,
+    };
+    let display_options = if matches!(args.len(), 7 | 9) {
+        display_options.for_path(Some(Path::new(&display_path)))
+    } else {
+        display_options
     };
 
     Mode::Diff {
