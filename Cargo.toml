@@ -79,6 +79,7 @@ tree-sitter = "0.26.10"
 tree-sitter-language = "0.1.7"
 
 # tree-sitter parsers that are available on crates.io.
+codebook-tree-sitter-typst = "0.12.2"
 tree-sitter-ada = "0.1.0"
 tree-sitter-asm = "0.24.0"
 tree-sitter-bash = "0.25.1"

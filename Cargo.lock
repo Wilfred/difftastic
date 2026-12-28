@@ -156,6 +156,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f46ad14479a25103f283c0f10005961cf086d8dc42205bb44c46ac563475dca6"
 
 [[package]]
+name = "codebook-tree-sitter-typst"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40918ed1fdd3c0643230969a0dc204ee41b0d928a1d4d12fab5c29d3f0986429"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "colorchoice"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -206,6 +216,7 @@ dependencies = [
  "bumpalo",
  "cc",
  "clap",
+ "codebook-tree-sitter-typst",
  "encoding_rs",
  "glob",
  "hashbrown 0.17.1",
