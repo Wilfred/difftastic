@@ -750,7 +750,7 @@ fn split_atom_words(
     let word_diffs = lcs_diff::slice(&content_parts, &other_parts);
 
     if !has_common_words(&word_diffs) {
-        return pos
+        return filter_empty_ends(pos)
             .iter()
             .map(|line| MatchedPos {
                 kind: MatchKind::Novel {
@@ -875,7 +875,7 @@ impl MatchedPos {
         // or end. We still want empty positions in the middle of
         // multiline atoms, as a multiline string literal may include
         // empty lines.
-        let pos = filter_empty_ends(pos);
+        let filtered_pos = filter_empty_ends(pos);
 
         match ck {
             ReplacedComment(this, opposite) | ReplacedString(this, opposite) => {
@@ -902,7 +902,14 @@ impl MatchedPos {
                     AtomKind::Comment
                 };
 
-                split_atom_words(this_content, &pos, opposite_content, opposite_pos, kind)
+                // Pass the unfiltered positions: split_atom_words
+                // treats pos[0] as the start of the content and
+                // counts newlines from there. If the content starts
+                // with a newline (e.g. a Dockerfile heredoc body),
+                // the first span is empty and filtering it out
+                // shifts every word one line too far, past the end
+                // of the file for the last line.
+                split_atom_words(this_content, pos, opposite_content, opposite_pos, kind)
             }
             Unchanged(opposite) => {
                 let opposite_pos = match opposite {
@@ -923,13 +930,13 @@ impl MatchedPos {
                 let opposite_pos_len = opposite_pos.len();
                 let kind = MatchKind::UnchangedToken {
                     highlight,
-                    self_pos: pos.to_vec(),
+                    self_pos: filtered_pos.to_vec(),
                     opposite_pos,
                 };
 
                 // Create a MatchedPos for every line that `pos` covers.
                 let mut mps = vec![];
-                for line_pos in &pos {
+                for line_pos in &filtered_pos {
                     mps.push(Self {
                         kind: kind.clone(),
                         pos: *line_pos,
@@ -949,11 +956,11 @@ impl MatchedPos {
                 let kind = MatchKind::Novel { highlight };
                 // Create a MatchedPos for every line that `pos` covers.
                 let mut mps = vec![];
-                for line_pos in &pos {
+                for line_pos in &filtered_pos {
                     // Don't create a MatchedPos for entirely empty positions. This
                     // occurs when we have lists with empty open/close
                     // delimiter positions, such as the top-level list of syntax items.
-                    if pos.len() == 1 && line_pos.start_col == line_pos.end_col {
+                    if filtered_pos.len() == 1 && line_pos.start_col == line_pos.end_col {
                         continue;
                     }
 
@@ -1182,6 +1189,58 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A replaced atom whose content starts with a newline (such
+    /// as a Dockerfile heredoc body) has an empty first span.
+    /// Word positions must still be counted from the start of
+    /// the content, not from the first non-empty span, otherwise
+    /// the last word lands one line past the end of the file.
+    #[test]
+    fn test_replaced_string_starting_with_newline() {
+        let arena = Arena::new();
+        let pos = vec![
+            SingleLineSpan {
+                line: 0.into(),
+                start_col: 9,
+                end_col: 9,
+            },
+            SingleLineSpan {
+                line: 1.into(),
+                start_col: 0,
+                end_col: 14,
+            },
+            SingleLineSpan {
+                line: 2.into(),
+                start_col: 0,
+                end_col: 3,
+            },
+        ];
+        let kind = AtomKind::String(StringKind::Text);
+        let lhs = Syntax::new_atom(
+            &arena,
+            pos.clone(),
+            "\nvar=\"idk.left\"\nEOF".to_owned(),
+            kind,
+        );
+        let rhs = Syntax::new_atom(
+            &arena,
+            pos.clone(),
+            "\nvar=\"idk.right\"\nEOF".to_owned(),
+            kind,
+        );
+
+        let mps = MatchedPos::new(
+            ChangeKind::ReplacedString(lhs, rhs),
+            TokenKind::Atom(kind),
+            &pos,
+            false,
+        );
+
+        assert!(!mps.is_empty());
+        assert!(mps.iter().all(|mp| mp.pos.line.0 <= 2));
+        // The unchanged EOF marker is on the last line.
+        assert!(mps.iter().any(|mp| mp.pos.line.0 == 2));
     }
 
     /// Ignore the syntax highlighting kind when comparing
