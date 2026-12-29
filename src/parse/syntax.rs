@@ -905,20 +905,20 @@ impl MatchedPos {
                 split_atom_words(this_content, &pos, opposite_content, opposite_pos, kind)
             }
             Unchanged(opposite) => {
-                let opposite_pos = match opposite {
+                let opposite_pos = filter_empty_ends(match opposite {
                     List {
                         open_position,
                         close_position,
                         ..
                     } => {
                         if is_close_delim {
-                            close_position.clone()
+                            close_position
                         } else {
-                            open_position.clone()
+                            open_position
                         }
                     }
-                    Atom { position, .. } => position.clone(),
-                };
+                    Atom { position, .. } => position,
+                });
 
                 let opposite_pos_len = opposite_pos.len();
                 let kind = MatchKind::UnchangedToken {
@@ -927,23 +927,16 @@ impl MatchedPos {
                     opposite_pos,
                 };
 
-                // Create a MatchedPos for every line that `pos` covers.
-                let mut mps = vec![];
-                for line_pos in &pos {
-                    mps.push(Self {
+                // Create a MatchedPos for every line that `pos` covers,
+                // capped at `opposite_pos_len` so LHS and RHS always have
+                // the same number of unchanged MatchedPos values.
+                pos.iter()
+                    .take(opposite_pos_len)
+                    .map(|line_pos| Self {
                         kind: kind.clone(),
                         pos: *line_pos,
-                    });
-
-                    // Ensure we have the same number of unchanged
-                    // MatchedPos on the LHS and RHS. This allows us
-                    // to consider unchanged MatchedPos values
-                    // pairwise.
-                    if mps.len() == opposite_pos_len {
-                        break;
-                    }
-                }
-                mps
+                    })
+                    .collect()
             }
             Novel => {
                 let kind = MatchKind::Novel { highlight };
@@ -1401,5 +1394,98 @@ mod tests {
                 }
             ],
         );
+    }
+
+    #[test]
+    fn test_unchanged_positions_symmetric_with_empty_ends() {
+        let arena = Arena::new();
+
+        // LHS has a leading empty span (e.g. a newline before multiline jsx_text),
+        // so 2 raw spans become 1 non-empty span.
+        let lhs_pos = vec![
+            SingleLineSpan {
+                line: 0.into(),
+                start_col: 6,
+                end_col: 6,
+            },
+            SingleLineSpan {
+                line: 1.into(),
+                start_col: 0,
+                end_col: 8,
+            },
+        ];
+        // RHS has a leading empty span plus two trailing lines,
+        // so 3 raw spans become 2 non-empty spans.
+        let rhs_pos = vec![
+            SingleLineSpan {
+                line: 0.into(),
+                start_col: 6,
+                end_col: 6,
+            },
+            SingleLineSpan {
+                line: 1.into(),
+                start_col: 0,
+                end_col: 8,
+            },
+            SingleLineSpan {
+                line: 2.into(),
+                start_col: 0,
+                end_col: 4,
+            },
+        ];
+
+        let lhs_atom = Syntax::new_atom(&arena, lhs_pos, "Tags".to_owned(), AtomKind::Normal);
+        let rhs_atom = Syntax::new_atom(&arena, rhs_pos, "Tags".to_owned(), AtomKind::Normal);
+        init_all_info(&[lhs_atom], &[rhs_atom]);
+
+        let mut change_map = ChangeMap::default();
+        change_map.insert(lhs_atom, ChangeKind::Unchanged(rhs_atom));
+        change_map.insert(rhs_atom, ChangeKind::Unchanged(lhs_atom));
+
+        let lhs_mps = change_positions(&[lhs_atom], &change_map);
+        let rhs_mps = change_positions(&[rhs_atom], &change_map);
+
+        assert_eq!(lhs_mps.len(), 1);
+        assert_eq!(rhs_mps.len(), 1);
+        assert_eq!(lhs_mps.len(), rhs_mps.len());
+
+        // `opposite_pos` should also have empty ends filtered out.
+        match &lhs_mps[0].kind {
+            MatchKind::UnchangedToken { opposite_pos, .. } => {
+                assert_eq!(opposite_pos.len(), 2);
+                assert_eq!(opposite_pos[0].line, 1.into());
+            }
+            other => panic!("Expected UnchangedToken, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_unchanged_positions_symmetric_when_one_side_all_empty() {
+        let arena = Arena::new();
+
+        let empty_pos = vec![SingleLineSpan {
+            line: 0.into(),
+            start_col: 2,
+            end_col: 2,
+        }];
+        let nonempty_pos = vec![SingleLineSpan {
+            line: 0.into(),
+            start_col: 2,
+            end_col: 4,
+        }];
+
+        let lhs_list = Syntax::new_list(&arena, "", empty_pos, vec![], "", vec![]);
+        let rhs_list = Syntax::new_list(&arena, "", nonempty_pos, vec![], "", vec![]);
+        init_all_info(&[lhs_list], &[rhs_list]);
+
+        let mut change_map = ChangeMap::default();
+        change_map.insert(lhs_list, ChangeKind::Unchanged(rhs_list));
+        change_map.insert(rhs_list, ChangeKind::Unchanged(lhs_list));
+
+        let lhs_mps = change_positions(&[lhs_list], &change_map);
+        let rhs_mps = change_positions(&[rhs_list], &change_map);
+
+        assert_eq!(lhs_mps.len(), 0);
+        assert_eq!(rhs_mps.len(), 0);
     }
 }

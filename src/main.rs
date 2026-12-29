@@ -1080,4 +1080,39 @@ mod tests {
         assert_eq!(res.lhs_positions, vec![]);
         assert_eq!(res.rhs_positions, vec![]);
     }
+
+    #[test]
+    fn test_diff_tsx_multiline_jsx_text_does_not_panic() {
+        let lhs = "\
+function f() {
+    return (
+        <span>
+            Tags{' '}
+        </span>
+    )
+}
+";
+        let rhs = "\
+function f() {
+    return (
+        <span>
+            Tags
+        </span>
+    )
+}
+";
+        let res = diff_file_content(
+            "component.tsx",
+            None,
+            &FileArgument::from_path_argument(OsStr::new("component.tsx")),
+            &FileArgument::from_path_argument(OsStr::new("component.tsx")),
+            lhs,
+            rhs,
+            &DisplayOptions::default(),
+            &DiffOptions::default(),
+            &[],
+        );
+
+        assert!(!res.hunks.is_empty());
+    }
 }
