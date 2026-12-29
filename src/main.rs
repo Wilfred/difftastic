@@ -440,6 +440,7 @@ fn diff_file(
                 rhs_positions: vec![],
                 hunks: vec![],
                 has_byte_changes,
+                has_permission_changes: false,
                 has_syntactic_changes: false,
             };
         }
@@ -469,8 +470,10 @@ fn diff_file(
     }
 
     let mut extra_info = renamed;
+    let mut has_permission_changes = false;
     if let (Some(lhs_perms), Some(rhs_perms)) = (lhs_permissions, rhs_permissions) {
         if lhs_perms != rhs_perms {
+            has_permission_changes = true;
             let msg = format!(
                 "File permissions changed from {} to {}.",
                 lhs_perms, rhs_perms
@@ -485,7 +488,7 @@ fn diff_file(
         }
     }
 
-    diff_file_content(
+    let mut result = diff_file_content(
         display_path,
         extra_info,
         lhs_path,
@@ -495,7 +498,9 @@ fn diff_file(
         display_options,
         diff_options,
         overrides,
-    )
+    );
+    result.has_permission_changes = has_permission_changes;
+    result
 }
 
 fn diff_conflicts_file(
@@ -598,6 +603,7 @@ fn check_only_text(
         rhs_positions: vec![],
         hunks: vec![],
         has_byte_changes,
+        has_permission_changes: false,
         has_syntactic_changes: lhs_src != rhs_src,
     }
 }
@@ -639,6 +645,7 @@ fn diff_file_content(
             rhs_positions: vec![],
             hunks: vec![],
             has_byte_changes: None,
+            has_permission_changes: false,
             has_syntactic_changes: false,
         };
     }
@@ -686,6 +693,7 @@ fn diff_file_content(
                                     rhs_positions: vec![],
                                     hunks: vec![],
                                     has_byte_changes,
+                                    has_permission_changes: false,
                                     has_syntactic_changes,
                                 };
                             }
@@ -853,6 +861,7 @@ fn diff_file_content(
         rhs_positions,
         hunks,
         has_byte_changes,
+        has_permission_changes: false,
         has_syntactic_changes,
     }
 }
@@ -909,7 +918,7 @@ fn print_diff_result(display_options: &DisplayOptions, summary: &DiffResult) {
             let hunks = &summary.hunks;
 
             if !summary.has_syntactic_changes {
-                if display_options.print_unchanged {
+                if display_options.print_unchanged || summary.has_permission_changes {
                     println!(
                         "{}",
                         display::style::header(

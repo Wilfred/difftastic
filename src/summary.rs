@@ -49,6 +49,7 @@ pub(crate) struct DiffResult {
     /// If the two files do not have exactly the same bytes, the
     /// number of bytes in each file.
     pub(crate) has_byte_changes: Option<(usize, usize)>,
+    pub(crate) has_permission_changes: bool,
     pub(crate) has_syntactic_changes: bool,
 }
 
