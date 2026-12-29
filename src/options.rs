@@ -25,6 +25,8 @@ pub(crate) const DEFAULT_PARSE_ERROR_LIMIT: usize = 0;
 
 pub(crate) const DEFAULT_TAB_WIDTH: usize = 4;
 
+pub(crate) const DEFAULT_HYPERLINK_FORMAT: &str = "file://{host}{path}";
+
 pub(crate) const USAGE: &str = concat!(env!("CARGO_BIN_NAME"), " [OPTIONS] OLD-PATH NEW-PATH");
 
 #[derive(Debug, Clone, Copy)]
@@ -45,6 +47,7 @@ pub(crate) struct DisplayOptions {
     pub(crate) num_context_lines: u32,
     pub(crate) syntax_highlight: bool,
     pub(crate) sort_paths: bool,
+    pub(crate) hyperlink: Option<String>,
 }
 
 pub(crate) const DEFAULT_TERMINAL_WIDTH: usize = 80;
@@ -61,6 +64,7 @@ impl Default for DisplayOptions {
             num_context_lines: 3,
             syntax_highlight: true,
             sort_paths: false,
+            hyperlink: None,
         }
     }
 }
@@ -380,6 +384,18 @@ A value of 0 means that any parse error will make difftastic use a line-oriented
                 .action(ArgAction::SetTrue)
                 .env("DFT_SORT_PATHS")
                 .help("When diffing a directory, output the results sorted by path. This is slower.")
+        )
+        .arg(
+            Arg::new("hyperlink").long("hyperlink")
+                .value_name("FORMAT")
+                .num_args(0..=1)
+                .require_equals(true)
+                .default_missing_value(DEFAULT_HYPERLINK_FORMAT)
+                .action(ArgAction::Set)
+                .env("DFT_HYPERLINK")
+                .help(concat!("Print file headers as OSC 8 terminal hyperlinks. Given without a value, links use file://{host}{path}. Given a value, it is a template where {path} is the absolute path of the file, {host} is the hostname, and {line} is the first line shown for the hunk, including context lines. For example:
+
+$ ", env!("CARGO_BIN_NAME"), " --hyperlink='zed://file{path}:{line}' old.rs new.rs"))
         )
         .arg_required_else_help(true)
 }
@@ -841,6 +857,8 @@ pub(crate) fn parse_args() -> Mode {
 
     let sort_paths = matches.get_flag("sort-paths");
 
+    let hyperlink = matches.get_one::<String>("hyperlink").cloned();
+
     let graph_limit = *matches
         .get_one("graph-limit")
         .expect("Always present as we've given clap a default");
@@ -969,6 +987,7 @@ pub(crate) fn parse_args() -> Mode {
                 num_context_lines,
                 syntax_highlight,
                 sort_paths,
+                hyperlink,
             };
 
             let display_path = path.to_string_lossy().to_string();
@@ -1022,6 +1041,7 @@ pub(crate) fn parse_args() -> Mode {
         num_context_lines,
         syntax_highlight,
         sort_paths,
+        hyperlink,
     };
 
     Mode::Diff {

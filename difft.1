@@ -71,6 +71,21 @@ nodes in memory.
 \f[B]\-h, \-\-help\f[R]
 Print help information.
 .TP
+\f[B]\-\-hyperlink\f[R][=\f[I]FORMAT\f[R]]
+Print file headers as OSC 8 terminal hyperlinks.
+Without a value, links use \f[CR]file://{host}{path}\f[R].
+With a value, it is a template where \f[CR]{path}\f[R] is the absolute,
+percent\-encoded path of the file, \f[CR]{host}\f[R] is the hostname,
+and \f[CR]{line}\f[R] is the first line shown for the hunk, including
+context lines.
+For example:
+.RS
+.IP
+.EX
+$ difft \-\-hyperlink=\(aqvscode://file{path}:{line}\(aq old.rs new.rs
+.EE
+.RE
+.TP
 \f[B]\-\-ignore\-comments\f[R]
 Don\(cqt consider comments when diffing.
 .TP
