@@ -28,18 +28,18 @@
 //! when it can match up entire subtrees. These edges cover a long
 //! distance in the grid despite their low cost.
 //!
-//! This means that it's really hard to write a good heuristic for
-//! A*. On a geographical map, you can use geometric distance (use a
-//! ruler) or Manhattan distance (count blocks).
+//! This means that distance is not a good heuristic for A*. On a
+//! geographical map, you can use geometric distance (use a ruler) or
+//! Manhattan distance (count blocks). There's no good equivalent in
+//! the difftastic graph, which has no physical world analogue.
 //!
-//! There's no good equivalent in the difftastic graph, which has no
-//! physical world analogue. I've experimented with A*, but you end up
-//! with something buggy and/or reimplementing much of the graph in
-//! the heuristic.
+//! Instead, when Dijkstra is taking too long, we solve a simpler
+//! version of the graph exactly and use that as the heuristic. See
+//! [`LowerBound`]. This costs time and memory up front, so it's not
+//! worthwhile for small graphs.
 //!
-//! Dijkstra works well enough in practice, and preprocessing the
-//! input to find smaller subsections to diff tends to be much more
-//! effective.
+//! Preprocessing the input to find smaller subsections to diff is
+//! also very effective.
 
 use std::cmp::Reverse;
 use std::env;
@@ -49,13 +49,19 @@ use radix_heap::RadixHeapMap;
 
 use crate::diff::changes::ChangeMap;
 use crate::diff::graph::{for_each_neighbour, populate_change_map, Edge, Vertex};
+use crate::diff::lower_bound::LowerBound;
 use crate::hash::DftHashMap;
 use crate::parse::syntax::Syntax;
 
 #[derive(Debug)]
 pub(crate) struct ExceededGraphLimit {}
 
+/// How many vertices to visit before we switch from Dijkstra to A*.
+const DIJKSTRA_LIMIT: usize = 20_000;
+
 /// Return the shortest route from `start` to the end vertex.
+///
+/// This is A* if we have a `lower_bound`, and Dijkstra otherwise.
 ///
 /// The vec returned does not return the very last vertex. This is
 /// necessary because a route of N vertices only has N-1 edges.
@@ -64,21 +70,24 @@ fn shortest_path<'s, 'v>(
     vertex_arena: &'v Bump,
     size_hint: usize,
     graph_limit: usize,
+    lower_bound: Option<&LowerBound>,
 ) -> Result<Vec<(Edge, &'v Vertex<'s, 'v>)>, ExceededGraphLimit> {
     let start: &'v Vertex<'s, 'v> = vertex_arena.alloc(start);
-    // We want to visit nodes with the shortest distance first, but
-    // RadixHeapMap is a max-heap. Ensure nodes are wrapped with
-    // Reverse to flip comparisons.
-    let mut heap: RadixHeapMap<Reverse<_>, &'v Vertex<'s, 'v>> = RadixHeapMap::new();
+    let remaining = |v: &Vertex| lower_bound.map_or(0, |bound| bound.get(v));
 
-    heap.push(Reverse(0), start);
+    // We want to visit nodes with the shortest estimated route length
+    // first, but RadixHeapMap is a max-heap. Ensure nodes are wrapped
+    // with Reverse to flip comparisons.
+    let mut heap: RadixHeapMap<Reverse<_>, (u32, &'v Vertex<'s, 'v>)> = RadixHeapMap::new();
+
+    heap.push(Reverse(remaining(start)), (0, start));
 
     let mut seen = DftHashMap::default();
     seen.reserve(size_hint);
 
     let end: &'v Vertex<'s, 'v> = loop {
         match heap.pop() {
-            Some((Reverse(distance), current)) => {
+            Some((_, (distance, current))) => {
                 if current.is_end() {
                     break current;
                 }
@@ -102,7 +111,10 @@ fn shortest_path<'s, 'v>(
                     if found_shorter_route {
                         next.predecessor
                             .replace(Some((distance_to_next, edge, current)));
-                        heap.push(Reverse(distance_to_next), next);
+                        heap.push(
+                            Reverse(distance_to_next + remaining(next)),
+                            (distance_to_next, next),
+                        );
                     }
                 });
 
@@ -191,8 +203,23 @@ pub(crate) fn mark_syntax<'a>(
 
     let start = Vertex::new(lhs_syntax, rhs_syntax);
     let vertex_arena = Bump::new();
+    let guided_arena = Bump::new();
 
-    let route = shortest_path(start, &vertex_arena, size_hint, graph_limit)?;
+    let dijkstra_limit = std::cmp::min(DIJKSTRA_LIMIT, graph_limit);
+    let mut route = shortest_path(
+        start.clone(),
+        &vertex_arena,
+        std::cmp::min(size_hint, dijkstra_limit),
+        dijkstra_limit,
+        None,
+    );
+    if route.is_err() && dijkstra_limit < graph_limit {
+        route = match LowerBound::new(lhs_syntax, rhs_syntax) {
+            Some(bound) => shortest_path(start, &guided_arena, 0, graph_limit, Some(&bound)),
+            None => shortest_path(start, &guided_arena, size_hint, graph_limit, None),
+        };
+    }
+    let route = route?;
 
     let print_length = if env::var("DFT_VERBOSE").is_ok() {
         50
@@ -253,7 +280,7 @@ mod tests {
 
         let start = Vertex::new(Some(lhs), Some(rhs));
         let vertex_arena = Bump::new();
-        let route = shortest_path(start, &vertex_arena, 0, DEFAULT_GRAPH_LIMIT).unwrap();
+        let route = shortest_path(start, &vertex_arena, 0, DEFAULT_GRAPH_LIMIT, None).unwrap();
 
         let actions = route.iter().map(|(action, _)| *action).collect::<Vec<_>>();
         assert_eq!(
@@ -295,7 +322,7 @@ mod tests {
 
         let start = Vertex::new(lhs.first().copied(), rhs.first().copied());
         let vertex_arena = Bump::new();
-        let route = shortest_path(start, &vertex_arena, 0, DEFAULT_GRAPH_LIMIT).unwrap();
+        let route = shortest_path(start, &vertex_arena, 0, DEFAULT_GRAPH_LIMIT, None).unwrap();
 
         let actions = route.iter().map(|(action, _)| *action).collect::<Vec<_>>();
         assert_eq!(
@@ -337,7 +364,7 @@ mod tests {
 
         let start = Vertex::new(lhs.first().copied(), rhs.first().copied());
         let vertex_arena = Bump::new();
-        let route = shortest_path(start, &vertex_arena, 0, DEFAULT_GRAPH_LIMIT).unwrap();
+        let route = shortest_path(start, &vertex_arena, 0, DEFAULT_GRAPH_LIMIT, None).unwrap();
 
         let actions = route.iter().map(|(action, _)| *action).collect::<Vec<_>>();
         assert_eq!(
@@ -383,7 +410,7 @@ mod tests {
 
         let start = Vertex::new(lhs.first().copied(), rhs.first().copied());
         let vertex_arena = Bump::new();
-        let route = shortest_path(start, &vertex_arena, 0, DEFAULT_GRAPH_LIMIT).unwrap();
+        let route = shortest_path(start, &vertex_arena, 0, DEFAULT_GRAPH_LIMIT, None).unwrap();
 
         let actions = route.iter().map(|(action, _)| *action).collect::<Vec<_>>();
         assert_eq!(
@@ -424,7 +451,7 @@ mod tests {
 
         let start = Vertex::new(lhs.first().copied(), rhs.first().copied());
         let vertex_arena = Bump::new();
-        let route = shortest_path(start, &vertex_arena, 0, DEFAULT_GRAPH_LIMIT).unwrap();
+        let route = shortest_path(start, &vertex_arena, 0, DEFAULT_GRAPH_LIMIT, None).unwrap();
 
         let actions = route.iter().map(|(action, _)| *action).collect::<Vec<_>>();
         assert_eq!(
@@ -456,7 +483,7 @@ mod tests {
 
         let start = Vertex::new(lhs.first().copied(), rhs.first().copied());
         let vertex_arena = Bump::new();
-        let route = shortest_path(start, &vertex_arena, 0, DEFAULT_GRAPH_LIMIT).unwrap();
+        let route = shortest_path(start, &vertex_arena, 0, DEFAULT_GRAPH_LIMIT, None).unwrap();
 
         let actions = route.iter().map(|(action, _)| *action).collect::<Vec<_>>();
         assert_eq!(
@@ -496,7 +523,7 @@ mod tests {
 
         let start = Vertex::new(lhs.first().copied(), rhs.first().copied());
         let vertex_arena = Bump::new();
-        let route = shortest_path(start, &vertex_arena, 0, DEFAULT_GRAPH_LIMIT).unwrap();
+        let route = shortest_path(start, &vertex_arena, 0, DEFAULT_GRAPH_LIMIT, None).unwrap();
 
         let actions = route.iter().map(|(action, _)| *action).collect::<Vec<_>>();
         assert_eq!(
