@@ -61,8 +61,8 @@ pub(crate) struct Vertex<'s, 'v> {
     pub(crate) lhs_syntax: Option<&'s Syntax<'s>>,
     pub(crate) rhs_syntax: Option<&'s Syntax<'s>>,
     parents: Stack<'v, EnteredDelimiter<'s, 'v>>,
-    lhs_parent_id: Option<SyntaxId>,
-    rhs_parent_id: Option<SyntaxId>,
+    pub(crate) lhs_parent_id: Option<SyntaxId>,
+    pub(crate) rhs_parent_id: Option<SyntaxId>,
 }
 
 impl PartialEq for Vertex<'_, '_> {
@@ -435,7 +435,7 @@ fn allocate_if_new<'s, 'v>(
 ///
 /// This check is deliberately conservative, because it's hard to
 /// accurately recognise punctuation in a language-agnostic way.
-fn looks_like_punctuation(node: &Syntax) -> bool {
+pub(crate) fn looks_like_punctuation(node: &Syntax) -> bool {
     match node {
         Syntax::Atom { content, .. } => content == "," || content == ";" || content == ".",
         _ => false,
