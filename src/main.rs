@@ -415,7 +415,8 @@ fn diff_file(
     overrides: &[(LanguageOverride, Vec<glob::Pattern>)],
     binary_overrides: &[glob::Pattern],
 ) -> DiffResult {
-    let (lhs_bytes, rhs_bytes) = read_files_or_die(lhs_path, rhs_path, missing_as_empty);
+    let (lhs_bytes, rhs_bytes, missing_side) =
+        read_files_or_die(lhs_path, rhs_path, missing_as_empty);
 
     let (mut lhs_src, mut rhs_src) = match (
         guess_content(&lhs_bytes, lhs_path, binary_overrides),
@@ -441,6 +442,7 @@ fn diff_file(
                 hunks: vec![],
                 has_byte_changes,
                 has_syntactic_changes: false,
+                missing_side,
             };
         }
         (ProbableFileKind::Text(lhs_src), ProbableFileKind::Text(rhs_src), _) => (lhs_src, rhs_src),
@@ -492,6 +494,7 @@ fn diff_file(
         rhs_path,
         &lhs_src,
         &rhs_src,
+        missing_side,
         display_options,
         diff_options,
         overrides,
@@ -569,6 +572,7 @@ fn diff_conflicts_file(
         path,
         &conflict_files.lhs_content,
         &conflict_files.rhs_content,
+        None,
         display_options,
         diff_options,
         overrides,
@@ -581,6 +585,7 @@ fn check_only_text(
     extra_info: Option<String>,
     lhs_src: &str,
     rhs_src: &str,
+    missing_side: Option<Side>,
 ) -> DiffResult {
     let has_byte_changes = if lhs_src == rhs_src {
         None
@@ -599,6 +604,7 @@ fn check_only_text(
         hunks: vec![],
         has_byte_changes,
         has_syntactic_changes: lhs_src != rhs_src,
+        missing_side,
     }
 }
 
@@ -609,6 +615,7 @@ fn diff_file_content(
     rhs_path: &FileArgument,
     lhs_src: &str,
     rhs_src: &str,
+    missing_side: Option<Side>,
     display_options: &DisplayOptions,
     diff_options: &DiffOptions,
     overrides: &[(LanguageOverride, Vec<glob::Pattern>)],
@@ -640,6 +647,7 @@ fn diff_file_content(
             hunks: vec![],
             has_byte_changes: None,
             has_syntactic_changes: false,
+            missing_side,
         };
     }
 
@@ -647,7 +655,14 @@ fn diff_file_content(
         None => {
             let file_format = FileFormat::PlainText;
             if diff_options.check_only {
-                return check_only_text(&file_format, display_path, extra_info, lhs_src, rhs_src);
+                return check_only_text(
+                    &file_format,
+                    display_path,
+                    extra_info,
+                    lhs_src,
+                    rhs_src,
+                    missing_side,
+                );
             }
 
             let (lhs_positions, rhs_positions) = line_parser::change_positions(lhs_src, rhs_src);
@@ -687,6 +702,7 @@ fn diff_file_content(
                                     hunks: vec![],
                                     has_byte_changes,
                                     has_syntactic_changes,
+                                    missing_side,
                                 };
                             }
 
@@ -787,6 +803,7 @@ fn diff_file_content(
                                     extra_info,
                                     lhs_src,
                                     rhs_src,
+                                    missing_side,
                                 );
                             }
 
@@ -812,6 +829,7 @@ fn diff_file_content(
                             extra_info,
                             lhs_src,
                             rhs_src,
+                            missing_side,
                         );
                     }
 
@@ -854,6 +872,7 @@ fn diff_file_content(
         hunks,
         has_byte_changes,
         has_syntactic_changes,
+        missing_side,
     }
 }
 
@@ -909,6 +928,31 @@ fn print_diff_result(display_options: &DisplayOptions, summary: &DiffResult) {
             let hunks = &summary.hunks;
 
             if !summary.has_syntactic_changes {
+                if let Some(missing_side) = summary.missing_side {
+                    println!(
+                        "{}",
+                        display::style::header(
+                            &summary.display_path,
+                            summary.extra_info.as_ref(),
+                            1,
+                            1,
+                            &summary.file_format,
+                            display_options
+                        )
+                    );
+                    match missing_side {
+                        Side::Left if lhs_src.is_empty() && rhs_src.is_empty() => {
+                            println!("Empty file added.\n");
+                        }
+                        Side::Right if lhs_src.is_empty() && rhs_src.is_empty() => {
+                            println!("Empty file removed.\n");
+                        }
+                        Side::Left => println!("File added.\n"),
+                        Side::Right => println!("File removed.\n"),
+                    }
+                    return;
+                }
+
                 if display_options.print_unchanged {
                     println!(
                         "{}",
@@ -991,7 +1035,10 @@ fn print_diff_result(display_options: &DisplayOptions, summary: &DiffResult) {
             }
         }
         (FileContent::Binary, FileContent::Binary) => {
-            if display_options.print_unchanged || summary.has_byte_changes.is_some() {
+            if display_options.print_unchanged
+                || summary.has_byte_changes.is_some()
+                || summary.missing_side.is_some()
+            {
                 println!(
                     "{}",
                     display::style::header(
@@ -1033,7 +1080,11 @@ fn print_diff_result(display_options: &DisplayOptions, summary: &DiffResult) {
                             )
                         }
                     }
-                    None => println!("No changes.\n"),
+                    None => match summary.missing_side {
+                        Some(Side::Left) => println!("Binary file added (0 B).\n"),
+                        Some(Side::Right) => println!("Binary file removed (0 B).\n"),
+                        None => println!("No changes.\n"),
+                    },
                 }
             }
         }
@@ -1072,6 +1123,7 @@ mod tests {
             &FileArgument::from_path_argument(OsStr::new("foo.el")),
             s,
             s,
+            None,
             &DisplayOptions::default(),
             &DiffOptions::default(),
             &[],
