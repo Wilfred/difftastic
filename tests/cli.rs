@@ -321,3 +321,113 @@ fn git_unmerged_files() {
     let predicate_fn = predicate::str::contains("Unmerged path");
     cmd.assert().stdout(predicate_fn);
 }
+
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let path =
+            std::env::temp_dir().join(format!("difftastic_test_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn directory_empty_one_sided_files() {
+    let tmp = TempDir::new("empty_one_sided");
+    let lhs = tmp.path().join("lhs");
+    let rhs = tmp.path().join("rhs");
+    std::fs::create_dir_all(&lhs).unwrap();
+    std::fs::create_dir_all(&rhs).unwrap();
+
+    std::fs::write(lhs.join("both_empty.txt"), "").unwrap();
+    std::fs::write(rhs.join("both_empty.txt"), "").unwrap();
+    std::fs::write(lhs.join("only_in_lhs.txt"), "").unwrap();
+    std::fs::write(rhs.join("only_in_rhs.txt"), "").unwrap();
+
+    // Without --skip-unchanged: one-sided empty files are reported as added/removed,
+    // while identical empty files stay unchanged.
+    let mut cmd = get_base_command();
+    cmd.args(["--color=never", "--sort-paths"])
+        .arg(&lhs)
+        .arg(&rhs);
+    cmd.assert().success().stdout(
+        predicate::str::contains("both_empty.txt --- Text\nNo changes.")
+            .and(predicate::str::contains(
+                "only_in_lhs.txt --- Text\nEmpty file removed.",
+            ))
+            .and(predicate::str::contains(
+                "only_in_rhs.txt --- Text\nEmpty file added.",
+            )),
+    );
+
+    // With --skip-unchanged: one-sided empty files are still shown,
+    // while identical empty files are skipped.
+    let mut cmd = get_base_command();
+    cmd.args(["--color=never", "--sort-paths", "--skip-unchanged"])
+        .arg(&lhs)
+        .arg(&rhs);
+    cmd.assert().success().stdout(
+        predicate::str::contains("both_empty.txt")
+            .not()
+            .and(predicate::str::contains(
+                "only_in_lhs.txt --- Text\nEmpty file removed.",
+            ))
+            .and(predicate::str::contains(
+                "only_in_rhs.txt --- Text\nEmpty file added.",
+            )),
+    );
+
+    // With --exit-code: one-sided empty files count as changes.
+    let mut cmd = get_base_command();
+    cmd.arg("--exit-code").arg(&lhs).arg(&rhs);
+    cmd.assert().failure().code(1);
+
+    // With --display=json: one-sided empty files have deleted/created status.
+    let mut cmd = get_base_command();
+    cmd.env("DFT_UNSTABLE", "yes")
+        .args(["--display=json"])
+        .arg(&lhs)
+        .arg(&rhs);
+    cmd.assert().success().stdout(
+        predicate::str::contains(
+            r#"{"language":"Text","path":"both_empty.txt","status":"unchanged"}"#,
+        )
+        .and(predicate::str::contains(
+            r#"{"language":"Text","path":"only_in_lhs.txt","status":"deleted"}"#,
+        ))
+        .and(predicate::str::contains(
+            r#"{"language":"Text","path":"only_in_rhs.txt","status":"created"}"#,
+        )),
+    );
+}
+
+#[test]
+fn directory_identical_empty_files_only_no_changes() {
+    let tmp = TempDir::new("identical_empty");
+    let lhs = tmp.path().join("lhs");
+    let rhs = tmp.path().join("rhs");
+    std::fs::create_dir_all(&lhs).unwrap();
+    std::fs::create_dir_all(&rhs).unwrap();
+
+    std::fs::write(lhs.join("same.txt"), "").unwrap();
+    std::fs::write(rhs.join("same.txt"), "").unwrap();
+
+    let mut cmd = get_base_command();
+    cmd.args(["--color=never", "--skip-unchanged", "--exit-code"])
+        .arg(&lhs)
+        .arg(&rhs);
+    cmd.assert().success().stdout(predicate::str::is_empty());
+}

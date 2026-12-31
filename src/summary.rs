@@ -2,6 +2,7 @@
 
 use std::fmt::Display;
 
+use crate::constants::Side;
 use crate::display::hunks::Hunk;
 use crate::parse::guess_language::{self, language_name};
 use crate::parse::syntax::MatchedPos;
@@ -50,10 +51,18 @@ pub(crate) struct DiffResult {
     /// number of bytes in each file.
     pub(crate) has_byte_changes: Option<(usize, usize)>,
     pub(crate) has_syntactic_changes: bool,
+
+    /// Which side was missing on disk when diffing with
+    /// `missing_as_empty` (for example, directory diffs).
+    pub(crate) missing_side: Option<Side>,
 }
 
 impl DiffResult {
     pub(crate) fn has_reportable_change(&self) -> bool {
+        if self.missing_side.is_some() {
+            return true;
+        }
+
         if matches!(self.lhs_src, FileContent::Binary)
             || matches!(self.rhs_src, FileContent::Binary)
         {

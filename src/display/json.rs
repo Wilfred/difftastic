@@ -76,11 +76,12 @@ impl<'f> From<&'f DiffResult> for File<'f> {
                 );
 
                 if hunks.is_empty() {
-                    return File::with_status(
-                        &summary.file_format,
-                        &summary.display_path,
-                        Status::Unchanged,
-                    );
+                    let status = match summary.missing_side {
+                        Some(crate::constants::Side::Left) => Status::Created,
+                        Some(crate::constants::Side::Right) => Status::Deleted,
+                        None => Status::Unchanged,
+                    };
+                    return File::with_status(&summary.file_format, &summary.display_path, status);
                 }
 
                 if lhs_src.is_empty() {
@@ -172,10 +173,11 @@ impl<'f> From<&'f DiffResult> for File<'f> {
                 )
             }
             (FileContent::Binary, FileContent::Binary) => {
-                let status = if summary.has_byte_changes.is_some() {
-                    Status::Changed
-                } else {
-                    Status::Unchanged
+                let status = match summary.missing_side {
+                    Some(crate::constants::Side::Left) => Status::Created,
+                    Some(crate::constants::Side::Right) => Status::Deleted,
+                    None if summary.has_byte_changes.is_some() => Status::Changed,
+                    None => Status::Unchanged,
                 };
                 File::with_status(&FileFormat::Binary, &summary.display_path, status)
             }
