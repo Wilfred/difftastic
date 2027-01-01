@@ -139,6 +139,9 @@ sample_files/jsx_1.jsx sample_files/jsx_2.jsx
 sample_files/julia_1.jl sample_files/julia_2.jl
 10ac32ea1bd1d48b20386f1deeca40a0  -
 
+sample_files/kson_1.kson sample_files/kson_2.kson
+ecb0ab068e4b2ad8dc9a70437bded6bc  -
+
 sample_files/load_1.js sample_files/load_2.js
 8d6d58c44e3c24488fcb4f7f6ce60746  -
 
